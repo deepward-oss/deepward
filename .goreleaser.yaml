@@ -66,6 +66,6 @@ release:
     name: deepward
   prerelease: auto
 
-# Release notes come from CHANGELOG.md (--release-notes in the workflow).
-changelog:
-  disable: true
+# Release notes come from CHANGELOG.md (--release-notes in the workflow),
+# which replaces the generated changelog. Do not set changelog.disable: it
+# skips the step that loads the notes file, and releases get no notes.

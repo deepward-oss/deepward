@@ -7,6 +7,11 @@ All notable changes to Deepward are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- GitHub releases carry their CHANGELOG.md section as release notes
+  (0.4.0 and 0.5.0 were published without notes).
+
 ## [0.5.0] - 2026-12-05
 
 ### Added
