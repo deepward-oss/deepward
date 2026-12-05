@@ -22,8 +22,7 @@ type targetRun struct {
 	ph     int // current phase
 	next   int // next alternative of the current phase
 
-	lastManual   *sdk.ManualChange
-	lastFailure  string
+	last         rejection
 	candidate    *sdk.Remediation
 	candidateWhy string
 
@@ -75,14 +74,14 @@ func (e *Engine) settle(ctx context.Context, gr *groupRun, u *unit, r unitResult
 	tr, ph, p := u.tr, u.tr.phases[u.tr.ph], gr.g.project
 	switch {
 	case r.manual != nil:
-		tr.lastManual = r.manual
+		tr.last.manual = r.manual
 	case r.v.ok:
 		e.progress(ctx, "change verified", "project", p.ID, "change", u.alt.Description)
 		it := ph.item(u.alt)
 		tr.item, tr.done = &it, true
 		return
 	default:
-		tr.lastFailure = r.v.why
+		tr.last.why, tr.last.guard = r.v.why, r.v.guard
 		if r.v.remaining && tr.candidate == nil {
 			a := u.alt
 			tr.candidate, tr.candidateWhy = &a, r.v.why
@@ -99,9 +98,9 @@ func (e *Engine) settle(ctx context.Context, gr *groupRun, u *unit, r unitResult
 		tr.item, tr.done = &it, true
 		return
 	}
-	tr.manual, tr.failed = report(tr.manual, tr.failed, p.ID, ph.group, ph.first, tr.lastManual, tr.lastFailure)
+	tr.manual, tr.failed = report(tr.manual, tr.failed, p.ID, ph.group, ph.first, tr.last)
 	tr.ph, tr.next = tr.ph+1, 0
-	tr.lastManual, tr.lastFailure, tr.candidate, tr.candidateWhy = nil, "", nil, ""
+	tr.last, tr.candidate, tr.candidateWhy = rejection{}, nil, ""
 	tr.done = tr.ph >= len(tr.phases)
 }
 
@@ -330,14 +329,14 @@ func countUnits(slots []slot) int {
 // batch is split in halves (by group, then by unit) down to the units that
 // break it; when every half builds, the units are verified one by one.
 func (e *Engine) verifySlots(ctx context.Context, sc *scratch, p sdk.Project, slots []slot, out map[*unit]unitResult, top bool) (bool, error) {
-	why, res, err := e.check(ctx, sc, p, slots, top)
+	fail, res, err := e.check(ctx, sc, p, slots, top)
 	if err != nil {
 		return false, err
 	}
 	for u, r := range res {
 		out[u] = r
 	}
-	if why == "" {
+	if fail.why == "" {
 		return true, nil
 	}
 	// Units that could not be applied leave the batch.
@@ -357,7 +356,7 @@ func (e *Engine) verifySlots(ctx context.Context, sc *scratch, p sdk.Project, sl
 	case 0:
 		return false, nil
 	case 1:
-		out[left[0].units[0]] = unitResult{v: verdict{why: why}}
+		out[left[0].units[0]] = unitResult{v: fail}
 		return false, nil
 	}
 	var a, b []slot
@@ -389,14 +388,14 @@ func (e *Engine) oneByOne(ctx context.Context, sc *scratch, p sdk.Project, slots
 	for _, s := range slots {
 		var kept []*unit
 		for _, u := range s.units {
-			why, res, err := e.check(ctx, sc, p, []slot{{gr: s.gr, units: append(append([]*unit{}, kept...), u)}}, false)
+			fail, res, err := e.check(ctx, sc, p, []slot{{gr: s.gr, units: append(append([]*unit{}, kept...), u)}}, false)
 			if err != nil {
 				return err
 			}
 			r, ok := res[u]
 			switch {
-			case why != "" && !ok:
-				r = unitResult{v: verdict{why: why}}
+			case fail.why != "" && !ok:
+				r = unitResult{v: fail}
 			case r.v.ok:
 				kept = append(kept, u)
 			}
@@ -407,12 +406,16 @@ func (e *Engine) oneByOne(ctx context.Context, sc *scratch, p sdk.Project, slots
 }
 
 // check applies the slots to a restored copy in group and target order and
-// rescans once. It returns why the project does not build ("" when it
-// does) and the results it knows: units that could not be applied and,
-// when the project builds, the verdict of every applied unit.
-func (e *Engine) check(ctx context.Context, sc *scratch, p sdk.Project, slots []slot, log bool) (string, map[*unit]unitResult, error) {
+// rescans once. It returns why the batch fails as a whole (a zero verdict
+// when it does not): the project does not build, or a new guard finding
+// matches none of the applied units' affected packages. It also returns the
+// results it knows: units that could not be applied and, when the batch
+// does not fail, the verdict of every applied unit. Units whose affected
+// packages include a package of a new guard finding are rejected by the
+// guard.
+func (e *Engine) check(ctx context.Context, sc *scratch, p sdk.Project, slots []slot, log bool) (verdict, map[*unit]unitResult, error) {
 	if err := sc.reset(); err != nil {
-		return "", nil, err
+		return verdict{}, nil, err
 	}
 	res := map[*unit]unitResult{}
 	var applied []*unit
@@ -455,17 +458,26 @@ func (e *Engine) check(ctx context.Context, sc *scratch, p sdk.Project, slots []
 		}
 	}
 	if len(applied) == 0 {
-		return "", res, nil
+		return verdict{}, res, nil
 	}
-	scan, err := e.rescan(ctx, sc, p, analyzersOf(findings))
+	scan, err := e.rescan(ctx, sc, p, e.guards.analyzers(findings))
 	if err != nil {
-		return "", nil, err
+		return verdict{}, nil, err
 	}
 	if why := buildFailure(scan, p); why != "" {
-		return why, res, nil
+		return verdict{why: why}, res, nil
+	}
+	matched, unmatched := attribute(e.guards.newFindings(scan, p), applied)
+	if len(unmatched) > 0 {
+		// A side effect no unit declares: bisect as for a build failure.
+		return guardVerdict(unmatched), res, nil
 	}
 	for _, u := range applied {
+		if found := matched[u]; len(found) > 0 {
+			res[u] = unitResult{v: guardVerdict(found)}
+			continue
+		}
 		res[u] = unitResult{v: judge(scan, u.findings())}
 	}
-	return "", res, nil
+	return verdict{}, res, nil
 }

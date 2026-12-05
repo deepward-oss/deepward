@@ -218,6 +218,15 @@ func TestTransitiveOrder(t *testing.T) {
 	if got := order("fix:\n  transitive: upgrade\n"); got != "1.1,1.2,text,2.1" {
 		t.Errorf("upgrade keeps upgrades first: %s", got)
 	}
+	// A pin marked Last (it crosses a library's major) goes after the
+	// upgrades even with transitive: pin.
+	alts[2].Last = true
+	if got := order("fix:\n  transitive: pin\n"); got != "1.1,1.2,text,2.1" {
+		t.Errorf("last pin with transitive: pin: %s", got)
+	}
+	if got := order(""); got != "1.1,1.2,text,2.1" {
+		t.Errorf("last pin with the default order: %s", got)
+	}
 	var c Config
 	if err := decodeConfigForTest("fix:\n  transitive: bump\n", &c); err == nil && c.Validate() == nil {
 		t.Error("unknown fix.transitive must be rejected")

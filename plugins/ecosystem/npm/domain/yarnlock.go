@@ -149,7 +149,7 @@ func parseYarnV1(data []byte, manifests map[string]*Manifest) (*Tree, error) {
 		p := t.Packages[key]
 		for _, name := range SortedKeys(b.deps) {
 			if k, ok := index[name+"@"+b.deps[name]]; ok && k != key {
-				p.Deps = append(p.Deps, k)
+				p.addDep(k, b.deps[name])
 			}
 		}
 	}
@@ -263,7 +263,7 @@ func parseBerry(data []byte, manifests map[string]*Manifest) (*Tree, error) {
 		p := t.Packages[key]
 		for _, name := range SortedKeys(e.Dependencies) {
 			if k, ok := lookup(name, e.Dependencies[name]); ok && k != key {
-				p.Deps = append(p.Deps, k)
+				p.addDep(k, e.Dependencies[name])
 			}
 		}
 		_, rng := SplitDescriptor(key)

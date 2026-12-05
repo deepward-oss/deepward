@@ -46,6 +46,16 @@ func TestRealAssets(t *testing.T) {
 	if len(g.Packages()) != 20 {
 		t.Errorf("packages: %d", len(g.Packages()))
 	}
+	requested := map[[2]string]string{}
+	for _, e := range g.Edges {
+		requested[[2]string{e.From, e.To}] = e.Requested
+	}
+	if got := requested[[2]string{az.ID, msal.ID}]; got != "4.54.1" {
+		t.Errorf("Azure.Identity asks for MSAL %q", got)
+	}
+	if got := requested[[2]string{g.Root, az.ID}]; got != "[1.10.0, )" {
+		t.Errorf("the project asks for Azure.Identity %q", got)
+	}
 }
 
 func TestProjectReferencesAndRIDs(t *testing.T) {

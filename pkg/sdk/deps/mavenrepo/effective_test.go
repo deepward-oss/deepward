@@ -1,4 +1,4 @@
-package domain
+package mavenrepo
 
 import (
 	"context"
@@ -109,5 +109,17 @@ func TestResolverFailures(t *testing.T) {
 	cancelled := &Resolver{Fetch: func(ctx context.Context, _, _, _ string) ([]byte, error) { return nil, ctx.Err() }}
 	if _, err := cancelled.Dependencies(ctx, "g", "a", "1"); err == nil || len(cancelled.models) != 0 {
 		t.Error("cancellations are errors and are not memoized")
+	}
+}
+
+func TestParsePOMLatin1(t *testing.T) {
+	data := []byte("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<project><name>Caf\xe9</name><version>54</version><properties><a>1</a></properties></project>")
+	p, err := parsePOM(data)
+	if err != nil || p.Version != "54" {
+		t.Fatalf("latin1: %+v %v", p, err)
+	}
+	other := []byte("<?xml version=\"1.0\" encoding=\"US-ASCII\"?>\n<project><version>1</version></project>")
+	if p, err := parsePOM(other); err != nil || p.Version != "1" {
+		t.Fatalf("ascii: %+v %v", p, err)
 	}
 }

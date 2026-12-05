@@ -65,7 +65,7 @@ type Plugin struct {
 	cfg    Config
 	host   sdk.Host
 	client *mavenrepo.Client
-	poms   *domain.Resolver
+	poms   *mavenrepo.Resolver
 	// Getenv overrides os.Getenv (tests).
 	Getenv func(string) string
 }
@@ -106,7 +106,7 @@ func (p *Plugin) Init(_ context.Context, h sdk.Host) error {
 	}
 	cache := &httpcache.Cache{Dir: settings.CacheDir, TTL: ttl, Disabled: settings.NoCache || settings.CacheDir == ""}
 	p.client = &mavenrepo.Client{Repositories: repos, Cache: cache, UserAgent: "deepward"}
-	p.poms = &domain.Resolver{Fetch: p.client.FetchPOM}
+	p.poms = &mavenrepo.Resolver{Fetch: p.client.FetchPOM}
 	return nil
 }
 

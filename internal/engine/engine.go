@@ -44,6 +44,8 @@ type Engine struct {
 	clock   sdk.Clock
 	log     *slog.Logger
 	tools   sdk.Tools
+	// guards are the verification guards of the running fix plan.
+	guards *fixGuards
 }
 
 // PluginStatus is a registered plugin and whether it is enabled.

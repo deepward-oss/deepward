@@ -30,6 +30,17 @@ ignore:
 Every ignore rule needs a reason. Expired rules stop applying and produce a
 warning. Suppressed findings are listed in their own report section.
 
+An ignore rule also allows a major version conflict that you have checked,
+so that `deepward fix` may introduce it (see
+[Verification guards](#verification-guards)):
+
+```yaml
+ignore:
+  - id: major-version-conflict
+    purl: pkg:maven/org.yaml/snakeyaml
+    reason: jackson-dataformat-yaml 2.15 works with snakeyaml 2.x
+```
+
 ## Scan scope
 
 ```yaml
@@ -126,6 +137,7 @@ fix:
   concurrency: 2                # verification jobs run in parallel
   verify: batch                 # batch or each, see Speed
   transitive: upgrade           # upgrade or pin: what is tried first for transitive vulnerabilities
+  guards: [major-version-conflicts]  # analyzers whose new findings reject a change; [] turns them off
   title:                        # title patterns per kind of request, see Titles
     security: "fix(deps): bump {name} from {from} to {to}"
   groups:
@@ -273,7 +285,31 @@ which Deepward tries first:
   POM, npm `overrides`, ...). One small change, independent of whether the
   direct dependency has a release with the fix.
 
-The other one is tried when the first does not pass verification.
+The other one is tried when the first does not pass verification. A pin
+that would move the package to another major version than a library in the
+graph asks for is always tried last, whatever `transitive` says: the
+finding's `pinConflicts` property names those libraries.
+
+### Verification guards
+
+`guards` lists analyzers whose findings reject a change during
+verification. The default is `[major-version-conflicts]`
+([what it checks](analyzers/major-version-conflicts.md)): a pin, an
+upgrade or an update that moves a package to another major version than a
+library in the graph asks for is rejected, because such changes usually
+build but break at run time. The next alternative is tried, and when none
+passes the target is listed as `manual` with the conflict as the reason.
+
+```yaml
+fix:
+  guards: []                    # accept changes without the guard checks
+```
+
+Only new findings reject a change: a conflict that the scan before the fix
+already reported, or one an ignore rule suppresses, does not. A guard that
+is not an enabled analyzer is skipped with a warning. Guards run in the
+same rebuild as the verification, so they cost no extra builds in the
+common case.
 
 ### Post tasks
 

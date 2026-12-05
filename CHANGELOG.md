@@ -7,6 +7,54 @@ All notable changes to Deepward are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+### Added
+
+- `major-version-conflicts` analyzer (enabled by default): reports packages
+  resolved to another major version than a library in the graph asks for,
+  as low-severity `compatibility` findings without remediations. Requested
+  versions come from npm and Yarn lockfiles, NuGet `project.assets.json`,
+  `go mod graph`, for Maven and sbt the libraries' published POMs, and for
+  pnpm the npm registry metadata.
+  See [docs/analyzers/major-version-conflicts.md](docs/analyzers/major-version-conflicts.md).
+- `fix.guards` (default `[major-version-conflicts]`): analyzers whose new
+  findings reject a change during verification, in both verification modes.
+- Vulnerability findings of transitive packages list `pinConflicts` when the
+  fixed version is on another major than a library asks for, and the
+  recommendation points to upgrading the library instead.
+- sbt reads published POMs and npm reads registry metadata, so for sbt,
+  npm, Yarn and pnpm projects too Deepward finds the release of a direct
+  dependency that brings a fixed transitive version.
+- SDK 0.4.0: `deps.Edge.Requested`, `deps.RequestedBy`, `deps.SameLine`,
+  `deps.Line`, `deps.RequestedLine`, `deps.ParseRequirement` (with
+  `Contains` and `Highest`), `sdk.KindCompatibility`, `sdk.Remediation.Last`, and
+  `mavenrepo.Resolver` (the effective-POM resolver, moved from the maven
+  plugin).
+
+### Changed
+
+- **BREAKING (deepward fix):** `deepward fix` no longer proposes changes
+  that move a package to another major version than a library in the graph
+  asks for (for example pinning `snakeyaml` 2.0 under
+  `jackson-dataformat-yaml`). Such targets are listed
+  as manual with the conflict as the reason; allow a checked conflict with an
+  ignore rule on `major-version-conflict`, or set `fix.guards: []` for the
+  previous behavior. A conflicting pin is tried after the ancestor upgrades
+  even with `fix.transitive: pin`.
+- Scans report existing major version conflicts as new low-severity
+  findings; they do not affect a `failOn` of `medium` or higher.
+- **BREAKING (SDK):** `deps.Edge` has a third field, so unkeyed
+  `deps.Edge{from, to}` literals no longer compile; use field names.
+- The ancestor probe of the dependency-vulnerabilities analyzer resolves
+  npm and Cargo ranges to the highest published version they allow.
+
+### Fixed
+
+- POMs declaring `ISO-8859-1` (such as `org.apache.commons:commons-parent`)
+  are read instead of failing with an encoding error, so their dependencies
+  and managed versions count for Maven and sbt.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
@@ -191,7 +239,8 @@ First public release.
   container image at `ghcr.io/deepward-oss/deepward`, SBOMs and build
   provenance attestations.
 
-[Unreleased]: https://github.com/deepward-oss/deepward/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/deepward-oss/deepward/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/deepward-oss/deepward/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/deepward-oss/deepward/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/deepward-oss/deepward/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/deepward-oss/deepward/compare/v0.2.0...v0.2.1

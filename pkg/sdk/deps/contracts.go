@@ -110,9 +110,11 @@ type DependencyLister interface {
 	// Dependencies returns the dependencies that pkg (a purl without version)
 	// declares at version, keyed by package name as used in the graph
 	// ("group:artifact" for Maven), each with the version the package itself
-	// asks for (before conflict resolution with the rest of the project). An
-	// empty version means the dependency is declared but its version could
-	// not be determined. Test-only and optional dependencies are left out.
+	// asks for (before conflict resolution with the rest of the project):
+	// a version, or a range where the ecosystem declares ranges ("^1.14.0"
+	// for npm; see ParseRequirement). An empty version means the dependency
+	// is declared but its version could not be determined. Test-only and
+	// optional dependencies are left out.
 	Dependencies(ctx context.Context, project sdk.Project, pkg, version string) (map[string]string, error)
 }
 

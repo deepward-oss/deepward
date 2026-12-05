@@ -397,6 +397,16 @@ ignore:
 	if matches(IgnoreRule{ID: "R", PURL: "pkg:maven/*"}, &noPkg) {
 		t.Error("purl rule must not match file-only findings")
 	}
+	conflict := []sdk.Finding{
+		{Analyzer: "major-version-conflicts", Rule: "major-version-conflict", Kind: sdk.KindCompatibility,
+			Locations: []sdk.Location{{Package: &sdk.PackageLocation{PURL: "pkg:maven/org.yaml/snakeyaml@2.0"}}}},
+		{Analyzer: "major-version-conflicts", Rule: "major-version-conflict", Kind: sdk.KindCompatibility,
+			Locations: []sdk.Location{{Package: &sdk.PackageLocation{PURL: "pkg:maven/com.google.guava/guava@33.0.0-jre"}}}},
+	}
+	applyIgnoreRules(conflict, []IgnoreRule{{ID: "major-version-conflict", PURL: "pkg:maven/org.yaml/snakeyaml", Reason: "jackson 2.15 works with 2.x"}}, time.Now())
+	if conflict[0].Suppression == nil || conflict[1].Suppression != nil {
+		t.Errorf("conflict suppression: %+v / %+v", conflict[0].Suppression, conflict[1].Suppression)
+	}
 }
 
 func TestSetupSteps(t *testing.T) {

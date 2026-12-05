@@ -1,5 +1,7 @@
-// Package mavenrepo reads version metadata from Maven repositories (Maven
-// Central, Nexus, Artifactory). It is shared by the maven and sbt plugins.
+// Package mavenrepo reads version metadata and published POMs from Maven
+// repositories (Maven Central, Nexus, Artifactory), and computes the
+// dependencies a published artifact declares (Resolver). It is shared by the
+// maven and sbt plugins.
 package mavenrepo
 
 import (

@@ -28,6 +28,9 @@ type graphWorld struct {
 	builds     atomic.Int64
 	// manual lists packages the ecosystem cannot edit.
 	manual map[string]bool
+	// conflicts, when set, enables the "conflicts" guard analyzer: it
+	// reports a conflict for every package it returns.
+	conflicts func(v map[string]string) []string
 }
 
 var worldLine = regexp.MustCompile(`(?m)^(\w+)=([0-9.]+)$`)
@@ -100,6 +103,18 @@ func (w *graphWorld) engine(t *testing.T, ws *sdk.Workspace, cfg string) *Engine
 	reg := sdk.NewRegistry()
 	_ = reg.Register(eco)
 	_ = reg.Register(analyzer)
+	if w.conflicts != nil {
+		_ = reg.Register(&sdktest.FakeAnalyzer{ID: "conflicts", Needs: []string{"graph"}, Func: func(_ context.Context, req sdk.AnalyzeRequest) ([]sdk.Finding, error) {
+			v := worldVersions(req.Workspace.FS, req.Project.Dir)
+			var out []sdk.Finding
+			for _, name := range w.conflicts(v) {
+				out = append(out, sdk.Finding{Rule: "conflict", Kind: sdk.KindCompatibility, Severity: sdk.SeverityLow, Title: "major version conflict",
+					Message:   name + " " + v[name] + " is resolved, but lib 1.0 asks for 1.x",
+					Locations: []sdk.Location{{Package: &sdk.PackageLocation{PURL: "pkg:maven/g/" + name + "@" + v[name]}}}})
+			}
+			return out, nil
+		}})
+	}
 	e, err := New(context.Background(), Options{Registry: reg, Config: parseConfig(t, cfg), Workspace: ws})
 	if err != nil {
 		t.Fatal(err)

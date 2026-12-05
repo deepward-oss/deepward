@@ -161,7 +161,7 @@ func npmPackagesTree(pkgs map[string]*npmEntry, format string) *Tree {
 		for _, section := range []map[string]string{e.Dependencies, e.OptionalDependencies, e.PeerDependencies} {
 			for _, name := range SortedKeys(section) {
 				if key, ok := resolveNPM(pkgs, loc, name); ok {
-					p.Deps = append(p.Deps, key)
+					p.addDep(key, section[name])
 				}
 			}
 		}

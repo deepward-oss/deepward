@@ -443,3 +443,17 @@ func (p *Plugin) Versions(ctx context.Context, _ sdk.Project, pkg string) ([]str
 	}
 	return p.registry.Versions(ctx, deps.PackageName(pu))
 }
+
+// Dependencies implements deps.DependencyLister from the registry metadata:
+// the values are the ranges the version declares ("^1.14.0"), as in
+// package.json, not resolved versions.
+func (p *Plugin) Dependencies(ctx context.Context, _ sdk.Project, pkg, version string) (map[string]string, error) {
+	pu, err := purl.Parse(pkg)
+	if err != nil {
+		return nil, err
+	}
+	if p.registry == nil {
+		return nil, errors.New("npm plugin not initialized")
+	}
+	return p.registry.Dependencies(ctx, deps.PackageName(pu), version)
+}

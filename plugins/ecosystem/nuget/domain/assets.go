@@ -167,12 +167,12 @@ func BuildGraph(root, source string, owned []OwnedAssets) (*deps.Graph, error) {
 					n.modules[owner] = deps.ScopeCompile
 				}
 			}
-			link := func(from string, depName string) {
+			link := func(from, depName, requested string) {
 				key, ok := byName[strings.ToLower(depName)]
 				if !ok || !isPackage(key) {
 					return
 				}
-				edges = append(edges, deps.Edge{From: from, To: nodeID(key)})
+				edges = append(edges, deps.Edge{From: from, To: nodeID(key), Requested: requested})
 			}
 			for key, lib := range libs {
 				from := owner
@@ -189,14 +189,14 @@ func BuildGraph(root, source string, owned []OwnedAssets) (*deps.Graph, error) {
 						from = id
 					}
 				}
-				for dep := range lib.Dependencies {
-					link(from, dep)
+				for dep, requested := range lib.Dependencies {
+					link(from, dep, requested)
 				}
 			}
 			if f, ok := a.Project.Frameworks[fw]; ok {
 				for dep, d := range f.Dependencies {
 					if d.Target == "" || strings.EqualFold(d.Target, "Package") {
-						link(owner, dep)
+						link(owner, dep, d.Version)
 					}
 				}
 			}

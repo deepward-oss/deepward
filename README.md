@@ -26,7 +26,7 @@ findings are gone and the dependency graph still resolves.
 Scan a project with npm, Yarn, pnpm or Cargo lockfiles, nothing to install:
 
 ```sh
-docker run --rm -v "$PWD:/src" -w /src ghcr.io/deepward-oss/deepward:0.4.0 scan --fail-on high
+docker run --rm -v "$PWD:/src" -w /src ghcr.io/deepward-oss/deepward:0.5.0 scan --fail-on high
 ```
 
 With `deepward` on your `PATH` (see [Installation](#installation)) and the
@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Deepward
         run: |
-          v=0.4.0
+          v=0.5.0
           curl -fsSL "https://github.com/deepward-oss/deepward/releases/download/v$v/deepward_${v}_linux_amd64.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP" deepward
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
@@ -155,17 +155,17 @@ Maven, sbt, .NET and Go need their build tools, so copy the binary into an
 image that has them:
 
 ```sh
-docker run --rm -v "$PWD:/src" -w /src ghcr.io/deepward-oss/deepward:0.4.0 scan
+docker run --rm -v "$PWD:/src" -w /src ghcr.io/deepward-oss/deepward:0.5.0 scan
 ```
 
 ```dockerfile
-COPY --from=ghcr.io/deepward-oss/deepward:0.4.0 /deepward /usr/local/bin/deepward
+COPY --from=ghcr.io/deepward-oss/deepward:0.5.0 /deepward /usr/local/bin/deepward
 ```
 
 With Go 1.26 or later:
 
 ```sh
-go install github.com/deepward-oss/deepward/cmd/deepward@v0.4.0
+go install github.com/deepward-oss/deepward/cmd/deepward@v0.5.0
 ```
 
 Versions follow SemVer; see [docs/versioning.md](docs/versioning.md) and the

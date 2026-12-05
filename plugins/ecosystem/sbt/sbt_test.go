@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -179,6 +180,41 @@ func TestVersionsKeepScalaSuffix(t *testing.T) {
 	if New().ConfigTarget() == nil || New().Addons()[0].Name != "graph-dump" || New().ToolRequirements()[0].Constraint != MinSbt ||
 		!New().AppliesTo(sdk.Project{Ecosystem: "sbt"}) || New().Produces()[0] != deps.FactDependencyGraph || New().getenv("PATH") == "" && os.Getenv("PATH") != "" {
 		t.Error("metadata")
+	}
+}
+
+func TestDependenciesFromRecordedPOM(t *testing.T) {
+	pom, err := os.ReadFile("testdata/poms/cats-core_2.13-2.10.0.pom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != "/org/typelevel/cats-core_2.13/2.10.0/cats-core_2.13-2.10.0.pom" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(pom)
+	}))
+	defer srv.Close()
+	p := New()
+	p.cfg = Config{Repositories: []Repository{{ID: "c", URL: srv.URL}}}
+	_ = p.Init(context.Background(), &sdktest.FakeHost{})
+	var _ deps.DependencyLister = p
+	got, err := p.Dependencies(context.Background(), sdk.Project{}, "pkg:maven/org.typelevel/cats-core_2.13", "2.10.0")
+	want := map[string]string{"org.scala-lang:scala-library": "2.13.11", "org.typelevel:cats-kernel_2.13": "2.10.0"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("dependencies = %v, %v (requests %v)", got, err, paths)
+	}
+	if _, err := p.Dependencies(context.Background(), sdk.Project{}, "pkg:maven/org.typelevel/cats-core_3", "2.10.0"); err == nil {
+		t.Error("a missing POM is an error")
+	}
+	if _, err := p.Dependencies(context.Background(), sdk.Project{}, "bad", "1"); err == nil {
+		t.Error("bad purl")
+	}
+	if _, err := New().Dependencies(context.Background(), sdk.Project{}, "pkg:maven/a/b", "1"); err == nil {
+		t.Error("not initialized")
 	}
 }
 

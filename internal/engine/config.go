@@ -117,6 +117,21 @@ type FixConfig struct {
 	// Unverified decides what happens to changes whose verification found
 	// the targeted findings still reported.
 	Unverified UnverifiedConfig `yaml:"unverified"`
+	// Guards lists analyzers whose findings reject a change during
+	// verification when the scan before the fix did not have them (default:
+	// [major-version-conflicts]; [] turns guards off).
+	Guards *[]string `yaml:"guards"`
+}
+
+// DefaultGuards is the default of fix.guards.
+var DefaultGuards = []string{"major-version-conflicts"}
+
+// GuardIDs returns fix.guards with its default applied.
+func (c FixConfig) GuardIDs() []string {
+	if c.Guards == nil {
+		return append([]string(nil), DefaultGuards...)
+	}
+	return append([]string(nil), *c.Guards...)
 }
 
 // UnverifiedConfig is fix.unverified.

@@ -17,6 +17,10 @@ const (
 	KindVulnerability FindingKind = "vulnerability"
 	KindOutdated      FindingKind = "outdated"
 	KindLicense       FindingKind = "license"
+	// KindCompatibility marks findings about versions that do not fit
+	// together, such as a package resolved to another major version than a
+	// library that depends on it asks for.
+	KindCompatibility FindingKind = "compatibility"
 	KindCodeIssue     FindingKind = "code-issue"
 )
 
@@ -114,6 +118,11 @@ type Remediation struct {
 	// change requests together only when their Affects do not overlap; an
 	// empty list means the change is verified on its own.
 	Affects []string `json:"affects,omitempty"`
+	// Last asks the fix pipeline to try this alternative after the other
+	// alternatives of the finding, whatever the configured order, because the
+	// analyzer expects it to be rejected unless the user allows its side
+	// effects.
+	Last bool `json:"last,omitempty"`
 }
 
 // PackageChange sets a package to a version.
