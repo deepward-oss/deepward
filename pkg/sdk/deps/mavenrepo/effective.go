@@ -1,8 +1,11 @@
-package domain
+package mavenrepo
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"sync"
@@ -43,8 +46,8 @@ type model struct {
 	props map[string]string
 	// managed lists dependencyManagement entries, own entries before
 	// inherited ones (the first match wins).
-	managed []Dependency
-	deps    []Dependency
+	managed []pomDependency
+	deps    []pomDependency
 }
 
 type managedDep struct{ version, scope string }
@@ -65,13 +68,13 @@ func (r *Resolver) Dependencies(ctx context.Context, group, artifact, version st
 	interp := m.interpolator()
 	out := map[string]string{}
 	for _, d := range m.deps {
-		coord := interp(d.GroupID.Text) + ":" + interp(d.ArtifactID.Text)
+		coord := interp(d.GroupID) + ":" + interp(d.ArtifactID)
 		md := managed[coord]
 		scope := firstNonEmpty(interp(d.Scope), md.scope, "compile")
 		if scope == "test" || scope == "provided" || scope == "system" || scope == "import" || interp(d.Optional) == "true" {
 			continue
 		}
-		v := interp(d.Version.Text)
+		v := interp(d.Version)
 		if v == "" {
 			v = md.version
 		}
@@ -119,13 +122,13 @@ func (r *Resolver) loadModel(ctx context.Context, group, artifact, version strin
 	if err != nil {
 		return nil, err
 	}
-	pom, err := ParsePOM(data)
+	pom, err := parsePOM(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key(group, artifact, version), err)
 	}
 	m := &model{props: map[string]string{}}
-	if p := pom.Parent; p != nil && p.GroupID.Text != "" && p.ArtifactID.Text != "" && p.Version.Text != "" {
-		parent, err := r.model(ctx, p.GroupID.Text, p.ArtifactID.Text, p.Version.Text, depth+1)
+	if p := pom.Parent; p != nil && p.GroupID != "" && p.ArtifactID != "" && p.Version != "" {
+		parent, err := r.model(ctx, p.GroupID, p.ArtifactID, p.Version, depth+1)
 		if err != nil {
 			return nil, fmt.Errorf("parent of %s: %w", key(group, artifact, version), err)
 		}
@@ -134,33 +137,33 @@ func (r *Resolver) loadModel(ctx context.Context, group, artifact, version strin
 		}
 		m.managed = append(m.managed, parent.managed...)
 		m.deps = append(m.deps, parent.deps...)
-		m.props["project.parent.groupId"] = p.GroupID.Text
-		m.props["project.parent.version"] = p.Version.Text
-		m.props["parent.version"] = p.Version.Text
+		m.props["project.parent.groupId"] = p.GroupID
+		m.props["project.parent.version"] = p.Version
+		m.props["parent.version"] = p.Version
 	}
-	for k, v := range pom.Properties {
-		m.props[k] = v.Text
+	for _, p := range pom.Properties.Entries {
+		m.props[p.XMLName.Local] = strings.TrimSpace(p.Value)
 	}
-	g, v := firstNonEmpty(pom.EffectiveGroupID(), group), firstNonEmpty(pom.EffectiveVersion(), version)
+	g, v := firstNonEmpty(pom.effectiveGroupID(), group), firstNonEmpty(pom.effectiveVersion(), version)
 	for _, name := range []string{"project.groupId", "pom.groupId", "groupId"} {
 		m.props[name] = g
 	}
 	for _, name := range []string{"project.artifactId", "pom.artifactId", "artifactId"} {
-		m.props[name] = firstNonEmpty(pom.ArtifactID.Text, artifact)
+		m.props[name] = firstNonEmpty(pom.ArtifactID, artifact)
 	}
 	for _, name := range []string{"project.version", "pom.version", "version"} {
 		m.props[name] = v
 	}
 	// Own managed entries take precedence over inherited ones.
-	m.managed = append(append([]Dependency{}, pom.Managed...), m.managed...)
+	m.managed = append(append([]pomDependency{}, pom.Managed...), m.managed...)
 	// Own dependencies override inherited ones with the same coordinates.
 	own := map[string]bool{}
 	for _, d := range pom.Dependencies {
-		own[d.Coordinates()] = true
+		own[d.coordinates()] = true
 	}
-	deps := make([]Dependency, 0, len(m.deps)+len(pom.Dependencies))
+	deps := make([]pomDependency, 0, len(m.deps)+len(pom.Dependencies))
 	for _, d := range m.deps {
-		if !own[d.Coordinates()] {
+		if !own[d.coordinates()] {
 			deps = append(deps, d)
 		}
 	}
@@ -227,14 +230,14 @@ func (r *Resolver) loadManaged(ctx context.Context, group, artifact, version str
 	out := map[string]managedDep{}
 	var imports [][3]string
 	for _, d := range m.managed {
-		coord := interp(d.GroupID.Text) + ":" + interp(d.ArtifactID.Text)
+		coord := interp(d.GroupID) + ":" + interp(d.ArtifactID)
 		scope := interp(d.Scope)
 		if scope == "import" && firstNonEmpty(interp(d.Type), "jar") == "pom" {
-			imports = append(imports, [3]string{interp(d.GroupID.Text), interp(d.ArtifactID.Text), interp(d.Version.Text)})
+			imports = append(imports, [3]string{interp(d.GroupID), interp(d.ArtifactID), interp(d.Version)})
 			continue
 		}
 		if _, ok := out[coord]; !ok {
-			out[coord] = managedDep{version: concrete(interp(d.Version.Text)), scope: scope}
+			out[coord] = managedDep{version: concrete(interp(d.Version)), scope: scope}
 		}
 	}
 	for _, imp := range imports {
@@ -253,4 +256,103 @@ func (r *Resolver) loadManaged(ctx context.Context, group, artifact, version str
 		}
 	}
 	return out, nil
+}
+
+// pom is the part of a published POM that the effective model needs.
+type pom struct {
+	GroupID    string `xml:"groupId"`
+	ArtifactID string `xml:"artifactId"`
+	Version    string `xml:"version"`
+	Parent     *struct {
+		GroupID    string `xml:"groupId"`
+		ArtifactID string `xml:"artifactId"`
+		Version    string `xml:"version"`
+	} `xml:"parent"`
+	Properties struct {
+		Entries []struct {
+			XMLName xml.Name
+			Value   string `xml:",chardata"`
+		} `xml:",any"`
+	} `xml:"properties"`
+	Dependencies []pomDependency `xml:"dependencies>dependency"`
+	Managed      []pomDependency `xml:"dependencyManagement>dependencies>dependency"`
+}
+
+// pomDependency is a <dependency> element.
+type pomDependency struct {
+	GroupID    string `xml:"groupId"`
+	ArtifactID string `xml:"artifactId"`
+	Version    string `xml:"version"`
+	Scope      string `xml:"scope"`
+	Type       string `xml:"type"`
+	Optional   string `xml:"optional"`
+}
+
+func (d pomDependency) coordinates() string { return d.GroupID + ":" + d.ArtifactID }
+
+func parsePOM(data []byte) (*pom, error) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = false
+	dec.CharsetReader = charsetReader
+	var p pom
+	if err := dec.Decode(&p); err != nil {
+		return nil, fmt.Errorf("invalid POM: %w", err)
+	}
+	trim := func(ds []pomDependency) {
+		for i := range ds {
+			d := &ds[i]
+			d.GroupID, d.ArtifactID, d.Version = strings.TrimSpace(d.GroupID), strings.TrimSpace(d.ArtifactID), strings.TrimSpace(d.Version)
+			d.Scope, d.Type, d.Optional = strings.TrimSpace(d.Scope), strings.TrimSpace(d.Type), strings.TrimSpace(d.Optional)
+		}
+	}
+	trim(p.Dependencies)
+	trim(p.Managed)
+	p.GroupID, p.ArtifactID, p.Version = strings.TrimSpace(p.GroupID), strings.TrimSpace(p.ArtifactID), strings.TrimSpace(p.Version)
+	if p.Parent != nil {
+		p.Parent.GroupID, p.Parent.ArtifactID, p.Parent.Version = strings.TrimSpace(p.Parent.GroupID), strings.TrimSpace(p.Parent.ArtifactID), strings.TrimSpace(p.Parent.Version)
+	}
+	return &p, nil
+}
+
+func (p *pom) effectiveGroupID() string {
+	if p.GroupID == "" && p.Parent != nil {
+		return p.Parent.GroupID
+	}
+	return p.GroupID
+}
+
+func (p *pom) effectiveVersion() string {
+	if p.Version == "" && p.Parent != nil {
+		return p.Parent.Version
+	}
+	return p.Version
+}
+
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// charsetReader decodes the encodings POMs declare besides UTF-8. ISO-8859-1
+// (and the Windows code page most "latin1" files really are) maps bytes to
+// the same code points; other encodings are read as they are, which is
+// right for the ASCII content of almost every POM.
+func charsetReader(charset string, in io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "l1", "windows-1252", "cp1252":
+		data, err := io.ReadAll(in)
+		if err != nil {
+			return nil, err
+		}
+		runes := make([]rune, len(data))
+		for i, b := range data {
+			runes[i] = rune(b)
+		}
+		return strings.NewReader(string(runes)), nil
+	}
+	return in, nil
 }

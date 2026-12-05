@@ -139,6 +139,12 @@
           },
           "type": "array"
         },
+        "guards": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "kinds": {
           "items": {
             "type": "string"

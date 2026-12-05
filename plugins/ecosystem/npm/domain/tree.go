@@ -24,6 +24,9 @@ type Package struct {
 	Version string
 	// Deps are keys of other packages.
 	Deps []string
+	// Ranges maps a key of Deps to the range the package asks for, when the
+	// lockfile records it.
+	Ranges map[string]string
 	// Local marks workspace members and linked folders; they are not nodes.
 	Local bool
 }
@@ -116,7 +119,7 @@ func (t *Tree) Graph(root, source string) (*deps.Graph, error) {
 			if !ok {
 				continue
 			}
-			edges = append(edges, deps.Edge{From: id, To: did})
+			edges = append(edges, deps.Edge{From: id, To: did, Requested: p.Ranges[dk]})
 			queue = append(queue, item{dk, cur.dev})
 		}
 	}
@@ -130,4 +133,18 @@ func (t *Tree) Graph(root, source string) (*deps.Graph, error) {
 		return nil, fmt.Errorf("build graph: %w", err)
 	}
 	return g, nil
+}
+
+// addDep records a dependency of the package with the range it asks for.
+func (p *Package) addDep(key, rng string) {
+	p.Deps = append(p.Deps, key)
+	if rng == "" {
+		return
+	}
+	if p.Ranges == nil {
+		p.Ranges = map[string]string{}
+	}
+	if _, ok := p.Ranges[key]; !ok {
+		p.Ranges[key] = rng
+	}
 }

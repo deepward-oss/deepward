@@ -126,11 +126,11 @@ func TestUpgradeManual(t *testing.T) {
 	if len(out) != 2 || vuln.upgrade == nil || vuln.upgrade.Package.To != "3.0" || vuln.upgradeGroup != "updates/g:lib" || len(ug.targets) != 1 || pinned.upgrade != nil {
 		t.Errorf("merge: %+v %+v", vuln, ug.targets)
 	}
-	manual, failed := report(nil, nil, "p", "g", sdk.Finding{Rule: "r"}, &sdk.ManualChange{Reason: "by hand"}, "")
+	manual, failed := report(nil, nil, "p", "g", sdk.Finding{Rule: "r"}, rejection{manual: &sdk.ManualChange{Reason: "by hand"}})
 	if len(manual) != 1 || len(failed) != 0 || manual[0].Reason != "by hand" {
 		t.Errorf("report manual: %+v %+v", manual, failed)
 	}
-	if m, f := report(nil, nil, "p", "g", sdk.Finding{}, nil, ""); m != nil || f != nil {
+	if m, f := report(nil, nil, "p", "g", sdk.Finding{}, rejection{}); m != nil || f != nil {
 		t.Error("nothing to report")
 	}
 }

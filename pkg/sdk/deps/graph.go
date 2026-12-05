@@ -80,6 +80,11 @@ func (n Node) PURL() purl.PURL { return purl.MustParse(n.ID) }
 type Edge struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+	// Requested is the version or range that From asks for To, in the
+	// ecosystem's syntax, before conflict resolution with the rest of the
+	// project (e.g. "^1.14.0", "[9.0.1, )", "v1.2.0"). It is empty when the
+	// build output does not record it.
+	Requested string `json:"requested,omitempty"`
 }
 
 // Graph is a project's resolved dependency graph. Root is a synthetic node
@@ -97,13 +102,17 @@ type Graph struct {
 	index    map[string]int
 	children map[string][]string
 	parents  map[string][]string
+	// requested maps {from, to} to the edge's requested version.
+	requested map[[2]string]string
+	// memo caches what parents ask for, see RequestedBy.
+	memo *requestMemo
 }
 
 // NewGraph builds a graph and normalizes it: nodes and edges are sorted and
 // deduplicated, Direct flags derived from root edges, and node IDs for
 // Scala artifacts get scalaBase/scalaSuffix attributes.
 func NewGraph(root, source string, nodes []Node, edges []Edge) (*Graph, error) {
-	g := &Graph{Root: root, Source: source}
+	g := &Graph{Root: root, Source: source, memo: &requestMemo{}}
 	seen := map[string]bool{}
 	for _, n := range nodes {
 		if seen[n.ID] {
@@ -138,12 +147,20 @@ func NewGraph(root, source string, nodes []Node, edges []Edge) (*Graph, error) {
 	if !seen[root] {
 		g.Nodes = append(g.Nodes, Node{ID: root, Name: root})
 	}
-	edgeSeen := map[Edge]bool{}
+	// Duplicate edges are merged; the first non-empty requested version wins.
+	edgeAt := map[[2]string]int{}
 	for _, e := range edges {
-		if edgeSeen[e] || e.From == e.To {
+		if e.From == e.To {
 			continue
 		}
-		edgeSeen[e] = true
+		key := [2]string{e.From, e.To}
+		if i, ok := edgeAt[key]; ok {
+			if g.Edges[i].Requested == "" {
+				g.Edges[i].Requested = e.Requested
+			}
+			continue
+		}
+		edgeAt[key] = len(g.Edges)
 		g.Edges = append(g.Edges, e)
 	}
 	sort.Slice(g.Nodes, func(i, j int) bool { return g.Nodes[i].ID < g.Nodes[j].ID })
@@ -230,12 +247,16 @@ func (g *Graph) reindex() {
 	g.index = make(map[string]int, len(g.Nodes))
 	g.children = map[string][]string{}
 	g.parents = map[string][]string{}
+	g.requested = map[[2]string]string{}
 	for i, n := range g.Nodes {
 		g.index[n.ID] = i
 	}
 	for _, e := range g.Edges {
 		g.children[e.From] = append(g.children[e.From], e.To)
 		g.parents[e.To] = append(g.parents[e.To], e.From)
+		if e.Requested != "" {
+			g.requested[[2]string{e.From, e.To}] = e.Requested
+		}
 	}
 }
 

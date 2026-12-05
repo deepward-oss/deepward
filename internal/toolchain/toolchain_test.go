@@ -196,9 +196,35 @@ func TestRunAppliesSettingsEnvAndMasking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(res.Stdout), "-s ci/settings.xml dependency:tree") || !strings.Contains(string(res.Stdout), "dir="+filepath.Join(tc.opts.Workspace.Root, "sub")) {
+	if !strings.Contains(string(res.Stdout), "-s ci/settings.xml dependency:tree") || !sameDir(t, string(res.Stdout), filepath.Join(tc.opts.Workspace.Root, "sub")) {
 		t.Errorf("args/dir:\n%s", res.Stdout)
 	}
+}
+
+// sameDir reports whether the "dir=" line the helper printed names the
+// directory want. It compares the directories themselves rather than their
+// spellings: the child sees its working directory with symlinks resolved
+// (macOS /var is /private/var), and Windows may differ in case or short names.
+func sameDir(t *testing.T, out, want string) bool {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		got, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "dir=")
+		if !ok {
+			continue
+		}
+		gi, err := os.Stat(got)
+		if err != nil {
+			t.Logf("stat reported dir: %v", err)
+			return false
+		}
+		wi, err := os.Stat(want)
+		if err != nil {
+			t.Logf("stat expected dir: %v", err)
+			return false
+		}
+		return os.SameFile(gi, wi)
+	}
+	return false
 }
 
 func TestRunTailExitAndTimeout(t *testing.T) {

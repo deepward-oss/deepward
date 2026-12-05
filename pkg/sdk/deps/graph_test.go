@@ -1,6 +1,7 @@
 package deps
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -23,7 +24,7 @@ func sample(t *testing.T) *Graph {
 		{ID: cats, Name: "org.typelevel:cats-core_2.13", Version: "2.10.0", Scope: ScopeTest},
 		{ID: a, Name: "dup"},
 	}
-	edges := []Edge{{app, a}, {a, b}, {b, log4j}, {app, cats}, {cats, log4j}, {app, a}, {b, b}}
+	edges := []Edge{{From: app, To: a}, {From: a, To: b}, {From: b, To: log4j}, {From: app, To: cats}, {From: cats, To: log4j}, {From: app, To: a}, {From: b, To: b}}
 	g, err := NewGraph(app, "test", nodes, edges)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +107,7 @@ func TestGraphErrors(t *testing.T) {
 		t.Errorf("validate: %v", err)
 	}
 	// Lazily indexed graph (e.g. decoded from JSON).
-	lazy := &Graph{Root: app, Nodes: []Node{{ID: app}, {ID: a, Version: "1"}}, Edges: []Edge{{app, a}}}
+	lazy := &Graph{Root: app, Nodes: []Node{{ID: app}, {ID: a, Version: "1"}}, Edges: []Edge{{From: app, To: a}}}
 	if len(lazy.Paths(a, 0)) != 1 || len(lazy.Children(app)) != 1 {
 		t.Error("lazy index")
 	}
@@ -144,10 +145,10 @@ func moduleGraph(t *testing.T) *Graph {
 		pkg(jffiNew, "compile", nil), pkg(jffiOld, "compile", map[string]string{app: "compile"}),
 		pkg(jackson, "compile", map[string]string{api: "compile", app: "test"}),
 	}, []Edge{
-		{root, api}, {root, domain}, {root, app}, {app, domain},
-		{api, kafka}, {kafka, lz4}, {domain, commons}, {commons, kafka},
-		{api, mockito}, {domain, mockito}, {app, mockito},
-		{api, jffiNew}, {domain, jffiOld}, {api, jackson}, {app, jackson}, {domain, junit},
+		{From: root, To: api}, {From: root, To: domain}, {From: root, To: app}, {From: app, To: domain},
+		{From: api, To: kafka}, {From: kafka, To: lz4}, {From: domain, To: commons}, {From: commons, To: kafka},
+		{From: api, To: mockito}, {From: domain, To: mockito}, {From: app, To: mockito},
+		{From: api, To: jffiNew}, {From: domain, To: jffiOld}, {From: api, To: jackson}, {From: app, To: jackson}, {From: domain, To: junit},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +285,7 @@ func TestEntryModules(t *testing.T) {
 	mod := func(id string) Node { return Node{ID: id, Name: id, Kind: KindModule} }
 	pkg := func(id string) Node { return Node{ID: id, Ecosystem: NuGet, Name: id, Scope: "compile"} }
 	g, err := NewGraph(root, "test", []Node{mod(web), mod(api), mod(core), pkg(lib), pkg(stj), pkg(own)},
-		[]Edge{{root, web}, {root, api}, {root, core}, {web, core}, {api, core}, {core, lib}, {lib, stj}, {web, own}, {own, stj}})
+		[]Edge{{From: root, To: web}, {From: root, To: api}, {From: root, To: core}, {From: web, To: core}, {From: api, To: core}, {From: core, To: lib}, {From: lib, To: stj}, {From: web, To: own}, {From: own, To: stj}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,5 +313,37 @@ func TestAffected(t *testing.T) {
 	}
 	if got := g.Affected("not a purl"); !reflect.DeepEqual(got, []string{"not a purl"}) {
 		t.Errorf("unknown id: %v", got)
+	}
+}
+
+func TestEdgeRequestedMergeAndJSON(t *testing.T) {
+	nodes := []Node{{ID: a, Name: "g:a", Version: "1"}, {ID: b, Name: "g:b", Version: "1"}}
+	edges := []Edge{
+		{From: app, To: a},
+		{From: a, To: b},
+		{From: a, To: b, Requested: "[1,2)"},
+		{From: a, To: b, Requested: "3"},
+	}
+	g, err := NewGraph(app, "test", nodes, edges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Edge{{From: a, To: b, Requested: "[1,2)"}, {From: app, To: a}}
+	if !reflect.DeepEqual(g.Edges, want) {
+		t.Fatalf("edges = %+v", g.Edges)
+	}
+	data, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"requested":"[1,2)"`) || strings.Count(string(data), `"requested"`) != 1 {
+		t.Fatalf("json = %s", data)
+	}
+	var back Graph
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(back.Edges, want) {
+		t.Fatalf("round trip = %+v", back.Edges)
 	}
 }

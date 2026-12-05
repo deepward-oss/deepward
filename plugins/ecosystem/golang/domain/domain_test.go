@@ -28,15 +28,15 @@ func TestRecordedGraph(t *testing.T) {
 	}
 	for _, e := range g.Edges {
 		if e.From != g.Root {
-			lines = append(lines, e.From+" -> "+e.To)
+			lines = append(lines, e.From+" -> "+e.To+" "+e.Requested)
 		}
 	}
 	sort.Strings(lines)
-	want := `pkg:golang/golang.org/x/text@v0.3.7 -> pkg:golang/golang.org/x/tools@v0.0.0-20180917221912-90fa682c2a6e
+	want := `pkg:golang/golang.org/x/text@v0.3.7 -> pkg:golang/golang.org/x/tools@v0.0.0-20180917221912-90fa682c2a6e v0.0.0-20180917221912-90fa682c2a6e
 pkg:golang/golang.org/x/text@v0.3.7 compile direct
 pkg:golang/golang.org/x/tools@v0.0.0-20180917221912-90fa682c2a6e compile
 pkg:golang/gopkg.in/check.v1@v0.0.0-20161208181325-20d25e280405 compile
-pkg:golang/gopkg.in/yaml.v2@v2.2.7 -> pkg:golang/gopkg.in/check.v1@v0.0.0-20161208181325-20d25e280405
+pkg:golang/gopkg.in/yaml.v2@v2.2.7 -> pkg:golang/gopkg.in/check.v1@v0.0.0-20161208181325-20d25e280405 v0.0.0-20161208181325-20d25e280405
 pkg:golang/gopkg.in/yaml.v2@v2.2.7 compile direct`
 	if got := strings.Join(lines, "\n"); got != want {
 		t.Errorf("graph:\n%s", got)
@@ -71,11 +71,15 @@ go@1.21 toolchain@go1.21.5`
 	}
 	var got []string
 	for _, e := range g.Edges {
-		got = append(got, e.From+" -> "+e.To)
+		line := e.From + " -> " + e.To
+		if e.Requested != "" {
+			line += " (requires " + e.Requested + ")"
+		}
+		got = append(got, line)
 	}
 	want := []string{
-		"pkg:golang/a.example/x@v1.2.0 -> pkg:golang/b.example/y@v0.3.0",
-		"pkg:golang/github.com/me/fork@v1.0.1 -> pkg:golang/a.example/x@v1.2.0",
+		"pkg:golang/a.example/x@v1.2.0 -> pkg:golang/b.example/y@v0.3.0 (requires v0.2.0)",
+		"pkg:golang/github.com/me/fork@v1.0.1 -> pkg:golang/a.example/x@v1.2.0 (requires v1.0.0)",
 		"project:go:. -> pkg:golang/a.example/x@v1.2.0",
 		"project:go:. -> pkg:golang/github.com/me/fork@v1.0.1",
 	}

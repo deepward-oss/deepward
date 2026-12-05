@@ -19,10 +19,15 @@
    npm, Yarn, pnpm, Go and Cargo the package manager then updates the
    lockfile (see the [ecosystem docs](ecosystems)).
 4. **Verify** by rebuilding the graph on the edited copy and running the same
-   analyzers. A change is kept only if the targeted findings are gone and the
-   build still works. By default (`fix.verify: batch`) independent changes of
+   analyzers. A change is kept only if the targeted findings are gone, the
+   build still works and no guard analyzer (`fix.guards`, by default
+   `major-version-conflicts`) reports a finding the scan before the fix did
+   not have, such as a library now getting another major version of a
+   dependency than it asks for. By default (`fix.verify: batch`) independent changes of
    different requests are verified together in one rebuild, and a batch that
-   breaks the build is split until the breaking change is found;
+   breaks the build is split until the breaking change is found (a new guard
+   finding is blamed on the change that declares its package, or found the
+   same way);
    `fix.verify: each` rebuilds for every change (see
    [configuration.md](configuration.md#speed)). For a vulnerable transitive
    dependency there are two ways: pin the transitive version (Maven
@@ -42,7 +47,9 @@
    or pull requests.
 
 Changes that cannot be made automatically are listed as `manual`, with the
-reason and, where possible, a suggestion. Edits that do not pass
+reason and, where possible, a suggestion. So are targets whose every
+alternative a guard rejected: whether such a conflict is acceptable is a
+human decision, made with an ignore rule. Edits that do not pass
 verification are listed as `verification-failed` in the summary and logged
 as warnings (`change rejected`), with the reason.
 

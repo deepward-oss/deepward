@@ -128,18 +128,18 @@ func TestPathsScale(t *testing.T) {
 		for i := 0; i < width; i++ {
 			nodes = append(nodes, Node{ID: id(l, i), Ecosystem: NPM, Name: fmt.Sprintf("n%d-%d", l, i), Version: "1.0.0"})
 			if l == 0 {
-				edges = append(edges, Edge{root, id(l, i)})
+				edges = append(edges, Edge{From: root, To: id(l, i)})
 				continue
 			}
 			for j := 0; j < width; j++ {
-				edges = append(edges, Edge{id(l-1, j), id(l, i)})
+				edges = append(edges, Edge{From: id(l-1, j), To: id(l, i)})
 			}
 		}
 	}
 	leaf := "pkg:npm/leaf@1.0.0"
 	nodes = append(nodes, Node{ID: leaf, Ecosystem: NPM, Name: "leaf", Version: "1.0.0"})
 	for j := 0; j < width; j++ {
-		edges = append(edges, Edge{id(layers-1, j), leaf})
+		edges = append(edges, Edge{From: id(layers-1, j), To: leaf})
 	}
 	g, err := NewGraph(root, "test", nodes, edges)
 	if err != nil {
@@ -163,7 +163,7 @@ func TestPathsScale(t *testing.T) {
 	if orphan.Paths(leaf, 0) != nil || orphan.DirectAncestors(leaf) != nil || orphan.DirectAncestors(root) != nil {
 		t.Error("unreachable node")
 	}
-	lazy := &Graph{Root: root, Nodes: []Node{{ID: root}, {ID: leaf, Version: "1"}}, Edges: []Edge{{root, leaf}}}
+	lazy := &Graph{Root: root, Nodes: []Node{{ID: root}, {ID: leaf, Version: "1"}}, Edges: []Edge{{From: root, To: leaf}}}
 	if !reflect.DeepEqual(lazy.DirectAncestors(leaf), []string{leaf}) {
 		t.Error("lazy ancestors")
 	}

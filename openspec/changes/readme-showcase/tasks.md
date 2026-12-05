@@ -8,9 +8,9 @@
 
 ## 2. Self-check in this repository
 
-- [ ] 2.1 Add `deepward.yaml` at the repository root that excludes `testdata/`, `plugins/*/*/testdata`, `test/` and `examples/`; verify `deepward scan` lists only the root Go module as a project and `deepward fix` (dry run) proposes no change outside `go.mod` and `go.sum`
+- [x] 2.1 Add `deepward.yaml` at the repository root that excludes `testdata/`, `plugins/*/*/testdata`, `test/` and `examples/`; verify `deepward scan` lists only the root Go module as a project and `deepward fix` (dry run) proposes no change outside `go.mod` and `go.sum`
 - [x] 2.2 Add `.github/workflows/deepward.yml`: `scan` on push to `main` and `develop` and on pull requests (`--fail-on high`, HTML report artifact, SARIF upload) and `fix --publish --target-branch develop` on a weekly schedule and `workflow_dispatch`, installing a pinned release archive with checksum verification and using `secrets.GITHUB_TOKEN` with only the documented permissions; verify the YAML is valid and permissions follow the recommended setup in `docs/publishing.md`
-- [ ] 2.3 With the maintainer's explicit go-ahead, push `develop` to `origin` and run the workflow; verify `scan` succeeds, SARIF appears in code scanning, and a dispatched `fix` targets `develop` (or reports nothing to do)
+- [x] 2.3 With the maintainer's explicit go-ahead, push `develop` to `origin` and run the workflow; verify `scan` succeeds, SARIF appears in code scanning, and a dispatched `fix` targets `develop` (or reports nothing to do)
 - [x] 2.4 Document the self-check in the README Development section (what it scans, where requests go) and verify the description matches `deepward.yaml` and the workflow
 
 ## 3. Visual assets
@@ -27,7 +27,7 @@
 
 ## 5. README rewrite
 
-- [ ] 5.1 Rewrite the hero: banner with alt text set to the tagline, tagline "Dependency fixes, verified before they reach your review.", two-sentence subtitle that defines "verified" as the targeted findings gone and the graph still resolving, and badges (release, `ci` workflow, self-check workflow, MIT, OSV.dev); verify the badges render on GitHub, the self-check badge links to the workflow from 2.2, and the hero, GIF and quickstart fit the first screen at a common laptop size
+- [x] 5.1 Rewrite the hero: banner with alt text set to the tagline, tagline "Dependency fixes, verified before they reach your review.", two-sentence subtitle that defines "verified" as the targeted findings gone and the graph still resolving, and badges (release, `ci` workflow, self-check workflow, MIT, OSV.dev); verify the badges render on GitHub, the self-check badge links to the workflow from 2.2, and the hero, GIF and quickstart fit the first screen at a common laptop size
 - [x] 5.2 Add the demo GIF and the three-line quickstart (`docker run` scan for a lockfile project, `deepward fix`, `deepward fix --publish`) with a "see it live" link to the demo repository; verify each command runs as written against `testdata/projects/npm-app`
 - [x] 5.3 Add the "Why Deepward" section with four pain-to-answer items about fixes and the short orchestrator paragraph after it; verify every statement maps to behavior described in `docs/publishing.md` or `docs/configuration.md` and links there
 - [x] 5.4 Add the comparison table from 4.2; verify it renders correctly on GitHub and its links resolve

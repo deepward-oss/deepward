@@ -295,7 +295,11 @@ func (a *Analyzer) findings(ctx context.Context, req sdk.AnalyzeRequest, g *deps
 	} else if len(ancestors) > 0 {
 		up.ancestor, _ = g.Node(ancestors[0])
 	}
-	remediations := a.remediations(ctx, req, g, n, pkg, fixed, hasFix, up, registry)
+	var conflicts []pinConflict
+	if !n.Direct && hasFix {
+		conflicts = pinConflicts(ctx, *req.Project, g, registry, n, fixed)
+	}
+	remediations := a.remediations(ctx, req, g, n, pkg, fixed, hasFix, up, registry, len(conflicts) > 0)
 	paths := g.Paths(n.ID, a.cfg.MaxPaths)
 	declaring := n
 	if up.ancestor.ID != "" {
@@ -350,6 +354,14 @@ func (a *Analyzer) findings(ctx context.Context, req sdk.AnalyzeRequest, g *deps
 			props["ancestorUpgrade"] = map[string]any{"package": up.ancestor.Name, "from": up.ancestor.Version, "to": up.to, "brings": up.brings}
 		}
 		props["recommendation"] = recommendation(n, fixed, hasFix, up, req.Project.Ecosystem)
+		if len(conflicts) > 0 {
+			list := make([]map[string]any, 0, len(conflicts))
+			for _, c := range conflicts {
+				list = append(list, map[string]any{"parent": c.parent.Name, "version": c.parent.Version, "requested": c.requested})
+			}
+			props["pinConflicts"] = list
+			props["recommendation"] = props["recommendation"].(string) + "; " + conflictNote(n, fixed, up, conflicts)
+		}
 		if n.Scope == deps.ScopeNotBuilt {
 			f.NotBuilt = true
 			props["notBuilt"] = true
@@ -367,7 +379,7 @@ func (a *Analyzer) findings(ctx context.Context, req sdk.AnalyzeRequest, g *deps
 }
 
 func (a *Analyzer) remediations(ctx context.Context, req sdk.AnalyzeRequest, g *deps.Graph, n deps.Node, pkg string, fixed deps.Version, hasFix bool,
-	up probe, registry deps.VersionRegistry) []sdk.Remediation {
+	up probe, registry deps.VersionRegistry, pinConflicts bool) []sdk.Remediation {
 	if !hasFix {
 		return nil
 	}
@@ -390,8 +402,10 @@ func (a *Analyzer) remediations(ctx context.Context, req sdk.AnalyzeRequest, g *
 		// Unknown: offer the next releases for deepward fix to try.
 		out = append(out, a.blindCandidates(ctx, req, g, anc, n, fixed, group, registry)...)
 	}
+	// A pin that moves the package to another major under a library is
+	// tried last: verification rejects it unless the conflict is allowed.
 	out = append(out, sdk.Remediation{Description: fmt.Sprintf("pin transitive %s %s → %s", n.Name, n.Version, fixed), Group: group, Affects: g.Affected(n.ID),
-		Package: &sdk.PackageChange{PURL: pkg, From: n.Version, To: fixed.String(), Pin: true, Reason: "fixes vulnerabilities", Targets: pinTargets(g, n.ID)}})
+		Last: pinConflicts, Package: &sdk.PackageChange{PURL: pkg, From: n.Version, To: fixed.String(), Pin: true, Reason: "fixes vulnerabilities", Targets: pinTargets(g, n.ID)}})
 	return out
 }
 

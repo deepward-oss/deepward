@@ -58,11 +58,15 @@ For a transitive finding the system SHALL try two kinds of change: a pin of the 
 - **THEN** no MR is created and the report contains a recommendation with a ready-to-paste `dependencyOverrides` line
 
 ### Requirement: Verification by graph rebuild
-Before publishing, the system SHALL rebuild the project's graph on the edited files and publish only if the targeted advisories are gone and the build tool succeeded. Otherwise no MR/PR is created and the reason is reported.
+Before publishing, the system SHALL rebuild the project's graph on the edited files and publish only if the targeted advisories are gone, the build tool succeeded, and no guard analyzer reports a finding that the scan before the fix did not have. Otherwise no MR/PR is created and the reason is reported.
 
 #### Scenario: Vulnerability persists after the edit
 - **WHEN** the rebuilt graph still contains the vulnerable version after upgrading the direct dependency
 - **THEN** the change is not published and is marked `verification-failed`
+
+#### Scenario: Pin moves a library's dependency to another major
+- **WHEN** a pin of `snakeyaml` to 2.0 clears the advisories, the project builds, and the rebuilt graph has a new `major-version-conflict` finding for `snakeyaml` under `jackson-dataformat-yaml`
+- **THEN** the pin is rejected and the next alternative is tried
 
 ### Requirement: Post tasks
 The system SHALL run the `fix.postTasks` that apply to a project (`ecosystems` and `projects` filters) once per change request, after its changes are verified and before they are committed and the request is assembled, in a copy of the project that holds only that request's changes, resolving each `tool` through the toolchain and running it in `dir` relative to the project directory with `args` and `env`. Post tasks SHALL not run before verification. Changes the task makes to files matching `files` (globs relative to the repository root, `**` for any number of directories; every file outside excluded directories when empty), including new and deleted files, SHALL become part of the commit of the change request; other changes SHALL be undone. A task that fails SHALL drop the change request, which is reported as failed with the command and the last line of its output as the reason, and no other alternative is tried for it. The change request SHALL list the tasks that ran.
@@ -341,7 +345,6 @@ When an open bot request belongs to a project that is no longer detected and who
 - **WHEN** a request belongs to project `nuget:legacy` and no scanned project contains `legacy/`
 - **THEN** the request stays open
 
-
 ### Requirement: Verification in batches
 With `fix.verify: batch` (the default), the system SHALL verify in rounds: each round takes the next untried alternative of every target without a verified change, applies each batch of independent changes together in one copy and rebuilds the graph once per batch. A change SHALL be accepted when the project builds and its targeted findings are gone. With `fix.verify: each`, every alternative SHALL get its own rebuild. For independent changes, both modes SHALL produce the same plan.
 
@@ -381,3 +384,47 @@ The system SHALL report in the `fixes verified` progress line the number of grap
 #### Scenario: Comparing modes
 - **WHEN** the same workspace is fixed with `fix.verify: each` and with the default
 - **THEN** both `fixes verified` lines report `graphBuilds`, and the default reports fewer for independent changes
+
+### Requirement: Guard analyzers
+`fix.guards` SHALL list the analyzers whose findings reject changes during verification; the default is `[major-version-conflicts]` and `[]` turns guards off. Verification rescans SHALL run the guard analyzers together with the targeted ones. A guard that is not an enabled analyzer SHALL be skipped with a warning.
+
+#### Scenario: Guards turned off
+- **WHEN** `fix.guards` is `[]`
+- **THEN** verification does not run `major-version-conflicts` and accepts changes as before
+
+#### Scenario: Guard that is not enabled
+- **WHEN** `fix.guards` names `major-version-conflicts` and that analyzer is disabled in `plugins`
+- **THEN** `deepward fix` warns that the guard is skipped and verifies without it
+
+### Requirement: New guard findings reject changes
+A guard finding SHALL reject a change only when it is not suppressed and its fingerprint was not in the scan before the fix. This SHALL apply to every change verified: pins, ancestor upgrades, direct upgrades and merged updates.
+
+#### Scenario: Ancestor upgrade that brings a new major
+- **WHEN** upgrading `kafka-clients` brings `zstd-jni` 2.x while another library asks for 1.x, and the scan before the fix had no such conflict
+- **THEN** the upgrade is rejected and the next alternative is tried
+
+#### Scenario: Existing conflict
+- **WHEN** a `major-version-conflict` finding was already in the scan before the fix and is still there after a change
+- **THEN** it does not reject the change
+
+#### Scenario: Suppressed conflict
+- **WHEN** an ignore rule suppresses `major-version-conflict` for `snakeyaml`
+- **THEN** a pin of `snakeyaml` to 2.0 is accepted if it passes the other checks
+
+### Requirement: Guard rejections in batches
+In batch verification, a new guard finding SHALL be attributed to the changes whose declared affected packages include a package of the finding's locations, and those changes SHALL be rejected. When a new guard finding matches no change of the batch, the batch SHALL be bisected as when it does not build. Both verification modes SHALL produce the same plan.
+
+#### Scenario: Conflict among independent changes
+- **WHEN** a batch of eight independent changes has one pin that makes a new major conflict for the pinned package
+- **THEN** only that pin is rejected, with no extra rebuild, and the seven others keep their verdicts
+
+#### Scenario: Conflict that matches no declared package
+- **WHEN** a new guard finding names a package no change of the batch declares as affected
+- **THEN** the batch is bisected until the changes that introduce the finding are found
+
+### Requirement: Manual report for guard rejections
+When every alternative of a target is rejected and the last rejection came from a guard, the target SHALL be reported as a manual change. Its reason SHALL quote the guard finding's message, naming the package, the resolved version, the parent library and the version it asks for.
+
+#### Scenario: No compatible fix
+- **WHEN** the only alternatives for `snakeyaml` are a pin to 2.0 and an upgrade of `jackson-dataformat-yaml`, and both introduce a conflict
+- **THEN** the fix plan lists `snakeyaml` as manual with a reason such as `snakeyaml 2.0 is resolved, but jackson-dataformat-yaml 2.15.0 asks for 1.33`

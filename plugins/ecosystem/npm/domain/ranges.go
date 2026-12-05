@@ -2,11 +2,10 @@ package domain
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
-)
 
-var simpleRange = regexp.MustCompile(`^(\^|~|=|v)?\s*(\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$`)
+	"github.com/deepward-oss/deepward/pkg/sdk/deps"
+)
 
 // RewriteRange returns the range for a new target version keeping the
 // operator of the old range: "^1.2.3" → "^2.0.1", "~1.2.3" → "~1.2.9",
@@ -25,13 +24,13 @@ func RewriteRange(old, to string) (string, error) {
 		}
 		return "npm:" + name + "@" + nr, nil
 	}
-	m := simpleRange.FindStringSubmatch(r)
-	if m == nil {
+	op, _, ok := deps.SimpleNPMRange(r)
+	if !ok {
 		return "", fmt.Errorf("range %q cannot be rewritten automatically", old)
 	}
-	switch m[1] {
+	switch op {
 	case "^", "~", "=":
-		return m[1] + to, nil
+		return op + to, nil
 	default:
 		return to, nil
 	}

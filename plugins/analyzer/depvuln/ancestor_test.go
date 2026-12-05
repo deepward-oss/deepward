@@ -219,3 +219,51 @@ func TestProbeEdgeCases(t *testing.T) {
 		t.Errorf("unavailable with an error: %s", got)
 	}
 }
+
+// TestProbeNPMRanges: npm declares ranges, which stand for the highest
+// published version they allow.
+func TestProbeNPMRanges(t *testing.T) {
+	const (
+		app    = "project:npm:."
+		axios  = "pkg:npm/axios@0.21.4"
+		follow = "pkg:npm/follow-redirects@1.14.0"
+	)
+	g, err := deps.NewGraph(app, "test", []deps.Node{
+		{ID: axios, Ecosystem: deps.NPM, Name: "axios", Version: "0.21.4"},
+		{ID: follow, Ecosystem: deps.NPM, Name: "follow-redirects", Version: "1.14.0"},
+	}, []deps.Edge{{From: app, To: axios}, {From: axios, To: follow, Requested: "^1.14.0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eco := &depstest.ListingEcosystem{
+		Ecosystem: depstest.Ecosystem{FakeEcosystem: sdktest.FakeEcosystem{ID: "npm"},
+			Registry: &depstest.FakeRegistry{Versions: map[string][]string{
+				"pkg:npm/axios":            {"0.21.4", "0.22.0", "0.23.0", "1.0.0"},
+				"pkg:npm/follow-redirects": {"1.14.0", "1.14.4", "1.14.8", "1.15.6", "2.0.0-beta.1"},
+			}}},
+		Deps: map[string]map[string]string{
+			"pkg:npm/axios@0.22.0": {"follow-redirects": "~1.14.4"},
+			"pkg:npm/axios@0.23.0": {"follow-redirects": "^1.14.4"},
+			"pkg:npm/axios@1.0.0":  {"follow-redirects": "^1.15.0"},
+		},
+	}
+	adv := []deps.Advisory{{ID: "CVE-FR", Affected: []deps.Affected{{Ecosystem: deps.NPM, Name: "follow-redirects", Ranges: rng("0", "1.14.8")}}}}
+	anc, _ := g.Node(axios)
+	n, _ := g.Node(follow)
+	p := probeAncestor(context.Background(), sdk.Project{ID: "npm:."}, g, eco, anc, n, adv)
+	// 0.22.0 allows only 1.14.x (highest 1.14.8, fixed); prereleases are skipped.
+	if p.outcome != outcomeFound || p.to != "0.22.0" || p.brings != "1.14.8" {
+		t.Errorf("probe = %+v", p)
+	}
+	ctx := context.Background()
+	if got := resolveRequested(ctx, sdk.Project{}, eco, n, "not a range"); got != "" {
+		t.Errorf("unparsable range: %q", got)
+	}
+	if got := resolveRequested(ctx, sdk.Project{}, eco, n, "^9.0.0"); got != "" {
+		t.Errorf("nothing published satisfies: %q", got)
+	}
+	unknown := deps.Node{ID: "pkg:npm/unknown@1.0.0", Ecosystem: deps.NPM, Name: "unknown"}
+	if got := resolveRequested(ctx, sdk.Project{}, eco, unknown, "^1.0.0"); got != "" {
+		t.Errorf("no published versions: %q", got)
+	}
+}

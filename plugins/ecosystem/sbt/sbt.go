@@ -66,6 +66,7 @@ type Plugin struct {
 	cfg    Config
 	host   sdk.Host
 	client *mavenrepo.Client
+	poms   *mavenrepo.Resolver
 	Getenv func(string) string
 }
 
@@ -105,6 +106,7 @@ func (p *Plugin) Init(_ context.Context, h sdk.Host) error {
 	}
 	p.client = &mavenrepo.Client{Repositories: repos, UserAgent: "deepward",
 		Cache: &httpcache.Cache{Dir: st.CacheDir, TTL: ttl, Disabled: st.NoCache || st.CacheDir == ""}}
+	p.poms = &mavenrepo.Resolver{Fetch: p.client.FetchPOM}
 	return nil
 }
 
@@ -270,6 +272,21 @@ func (p *Plugin) Versions(ctx context.Context, _ sdk.Project, pkg string) ([]str
 		return nil, errors.New("sbt plugin not initialized")
 	}
 	return p.client.Versions(ctx, strings.ReplaceAll(pu.Namespace, "/", "."), pu.Name)
+}
+
+// Dependencies implements deps.DependencyLister from the published POM of
+// the artifact in the configured repositories. Scala artifacts keep their
+// binary suffix, both in pkg and in the returned keys
+// ("org.typelevel:cats-kernel_2.13"), as in the graph.
+func (p *Plugin) Dependencies(ctx context.Context, _ sdk.Project, pkg, version string) (map[string]string, error) {
+	pu, err := purl.Parse(pkg)
+	if err != nil {
+		return nil, err
+	}
+	if p.poms == nil {
+		return nil, errors.New("sbt plugin not initialized")
+	}
+	return p.poms.Dependencies(ctx, strings.ReplaceAll(pu.Namespace, "/", "."), pu.Name, version)
 }
 
 func firstNonEmpty(vs ...string) string {

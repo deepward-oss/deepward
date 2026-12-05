@@ -114,6 +114,8 @@ func probeAncestor(ctx context.Context, project sdk.Project, g *deps.Graph, regi
 	sort.Slice(newer, func(i, j int) bool { return newer[i].Less(newer[j]) })
 	// brings follows the chain from the ancestor at version v down to the
 	// package and returns the package version it asks for ("" if unknown).
+	// A range (npm declares ranges) stands for the highest published
+	// version it allows, as a fresh install resolves it.
 	brings := func(v string) string {
 		ver := v
 		for i := 1; i < len(chain); i++ {
@@ -121,7 +123,7 @@ func probeAncestor(ctx context.Context, project sdk.Project, g *deps.Graph, regi
 			if err != nil {
 				return ""
 			}
-			if ver = ds[chain[i].Name]; ver == "" {
+			if ver = resolveRequested(ctx, project, registry, chain[i], ds[chain[i].Name]); ver == "" {
 				return ""
 			}
 		}
@@ -161,6 +163,26 @@ func probeAncestor(ctx context.Context, project sdk.Project, g *deps.Graph, regi
 		}
 	}
 	return res
+}
+
+// resolveRequested returns the version a requested value of node stands
+// for. In npm and Cargo every requested value is a range (a bare "1.2" is
+// one too in Cargo), which stands for the highest published version it
+// allows; elsewhere the value is the version ("" if unknown).
+func resolveRequested(ctx context.Context, project sdk.Project, registry deps.VersionRegistry, node deps.Node, requested string) string {
+	if requested == "" || (node.Ecosystem != deps.NPM && node.Ecosystem != deps.CratesIO) {
+		return requested
+	}
+	req, err := deps.ParseRequirement(node.Ecosystem, requested)
+	if err != nil {
+		return ""
+	}
+	published, err := registry.Versions(ctx, project, withoutVersion(node.ID))
+	if err != nil {
+		return ""
+	}
+	v, _ := req.Highest(published)
+	return v
 }
 
 // probeRecommendation explains the probe in the recommended action.

@@ -130,6 +130,7 @@ func (e *Engine) PlanFixes(ctx context.Context) (*FixPlan, error) {
 		return nil, err
 	}
 	plan := &FixPlan{Result: res}
+	e.guards = e.newFixGuards(ctx, res)
 	projects := map[string]sdk.Project{}
 	for _, p := range res.Projects {
 		if p.Status == sdk.ProjectOK {
@@ -366,10 +367,14 @@ func (e *Engine) ordered(alts []sdk.Remediation) []sdk.Remediation {
 	pinFirst := e.cfg.Fix.Transitive == TransitivePin
 	isPin := func(r sdk.Remediation) bool { return r.Package != nil && r.Package.Pin }
 	out := make([]sdk.Remediation, 0, len(alts))
-	for _, first := range []bool{true, false} {
-		for _, r := range alts {
-			if (isPin(r) == pinFirst) == first {
-				out = append(out, r)
+	// Alternatives marked Last go after the others, whatever fix.transitive
+	// says; within each part the configured order applies.
+	for _, last := range []bool{false, true} {
+		for _, first := range []bool{true, false} {
+			for _, r := range alts {
+				if r.Last == last && (isPin(r) == pinFirst) == first {
+					out = append(out, r)
+				}
 			}
 		}
 	}
@@ -587,6 +592,9 @@ type verdict struct {
 	// still reported: the change may still help, so it can be published as
 	// unverified.
 	remaining bool
+	// guard is the rule of the guard finding that rejected the change ("" when
+	// no guard did). A change rejected by a guard is never unverified.
+	guard string
 }
 
 // verifyMemo holds verification scans by project, file contents and
@@ -657,12 +665,15 @@ func buildFailure(res *sdk.ScanResult, p sdk.Project) string {
 // verify rescans the scratch copy and reports whether the targeted findings
 // are gone and the project still builds.
 func (e *Engine) verify(ctx context.Context, sc *scratch, p sdk.Project, findings []sdk.Finding) (verdict, error) {
-	res, err := e.rescan(ctx, sc, p, analyzersOf(findings))
+	res, err := e.rescan(ctx, sc, p, e.guards.analyzers(findings))
 	if err != nil {
 		return verdict{}, err
 	}
 	if why := buildFailure(res, p); why != "" {
 		return verdict{why: why}, nil
+	}
+	if found := e.guards.newFindings(res, p); len(found) > 0 {
+		return guardVerdict(found), nil
 	}
 	return judge(res, findings), nil
 }
@@ -736,7 +747,7 @@ func (e *Engine) fixGroup(ctx context.Context, sc *scratch, g *fixGroup) ([]FixI
 	var failed []FailedFix
 	for _, t := range g.targets {
 		for _, ph := range phases(g, t) {
-			alt, unverified, m, why, err := e.attempt(ctx, sc, g.project, ph.alternatives, ph.findings)
+			alt, unverified, rej, err := e.attempt(ctx, sc, g.project, ph.alternatives, ph.findings)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -748,7 +759,7 @@ func (e *Engine) fixGroup(ctx context.Context, sc *scratch, g *fixGroup) ([]FixI
 				items = append(items, it)
 				break
 			}
-			manual, failed = report(manual, failed, g.project.ID, ph.group, ph.first, m, why)
+			manual, failed = report(manual, failed, g.project.ID, ph.group, ph.first, rej)
 		}
 	}
 	return items, manual, failed, nil
@@ -760,9 +771,8 @@ func (e *Engine) fixGroup(ctx context.Context, sc *scratch, g *fixGroup) ([]FixI
 // first alternative (in the order of preference) that kept the project
 // building is applied again and returned with why it is unverified.
 func (e *Engine) attempt(ctx context.Context, sc *scratch, p sdk.Project, alternatives []sdk.Remediation,
-	findings []sdk.Finding) (*sdk.Remediation, string, *sdk.ManualChange, string, error) {
-	var lastManual *sdk.ManualChange
-	var lastFailure string
+	findings []sdk.Finding) (*sdk.Remediation, string, rejection, error) {
+	var last rejection
 	var candidate *sdk.Remediation
 	var candidateWhy string
 	for _, alt := range alternatives {
@@ -770,14 +780,14 @@ func (e *Engine) attempt(ctx context.Context, sc *scratch, p sdk.Project, altern
 		e.progress(ctx, "verifying change", "project", p.ID, "change", alt.Description)
 		v, m, err := e.try(ctx, sc, p, alt, findings)
 		if err != nil {
-			return nil, "", nil, "", err
+			return nil, "", rejection{}, err
 		}
 		if m != nil {
-			lastManual = m
+			last.manual = m
 			continue
 		}
 		if !v.ok {
-			lastFailure = v.why
+			last.why, last.guard = v.why, v.guard
 			if v.remaining && candidate == nil {
 				a := alt
 				candidate, candidateWhy = &a, v.why
@@ -786,22 +796,31 @@ func (e *Engine) attempt(ctx context.Context, sc *scratch, p sdk.Project, altern
 			continue
 		}
 		e.progress(ctx, "change verified", "project", p.ID, "change", alt.Description, "duration", e.since(start))
-		return &alt, "", nil, "", nil
+		return &alt, "", rejection{}, nil
 	}
 	if candidate == nil || !e.cfg.Fix.Unverified.Publish {
-		return nil, "", lastManual, lastFailure, nil
+		return nil, "", last, nil
 	}
 	// Apply the candidate again (without verifying it) to publish it.
 	edits, m := e.realize(ctx, sc, p, *candidate)
 	if m != nil {
-		return nil, "", m, lastFailure, nil
+		return nil, "", rejection{manual: m, why: last.why, guard: last.guard}, nil
 	}
 	if prev, err := sc.apply(edits); err != nil {
 		sc.rollback(prev)
-		return nil, "", nil, lastFailure, nil
+		return nil, "", rejection{why: last.why, guard: last.guard}, nil
 	}
 	e.log.WarnContext(ctx, "publishing unverified change", "project", p.ID, "change", candidate.Description, "reason", candidateWhy)
-	return candidate, candidateWhy, nil, "", nil
+	return candidate, candidateWhy, rejection{}, nil
+}
+
+// rejection is why no alternative of a target passed: the last manual
+// change and the last verification failure, with the rule of the guard
+// finding when a guard caused that failure.
+type rejection struct {
+	manual *sdk.ManualChange
+	why    string
+	guard  string
 }
 
 // try applies one alternative and verifies the result. A rejected change is
@@ -827,11 +846,18 @@ func (e *Engine) try(ctx context.Context, sc *scratch, p sdk.Project, alt sdk.Re
 	return v, nil, nil
 }
 
-// report records a finding that could not be fixed automatically.
-func report(manual []ManualFix, failed []FailedFix, project, group string, first sdk.Finding, m *sdk.ManualChange, why string) ([]ManualFix, []FailedFix) {
+// report records a finding that could not be fixed automatically. When a
+// guard rejected the last alternative, the target needs a human decision:
+// it is reported as manual, with the guard finding as the reason.
+func report(manual []ManualFix, failed []FailedFix, project, group string, first sdk.Finding, rej rejection) ([]ManualFix, []FailedFix) {
+	m := rej.manual
+	if rej.why != "" && rej.guard != "" {
+		m = &sdk.ManualChange{Reason: rej.why,
+			Suggestion: fmt.Sprintf("if this is acceptable, allow it with an ignore rule for %s on the package and run deepward fix again", rej.guard)}
+	}
 	switch {
-	case why != "":
-		failed = append(failed, FailedFix{Project: project, Group: group, Rule: first.Rule, Reason: "verification-failed: " + why})
+	case rej.why != "" && rej.guard == "":
+		failed = append(failed, FailedFix{Project: project, Group: group, Rule: first.Rule, Reason: "verification-failed: " + rej.why})
 	case m != nil:
 		mf := ManualFix{Project: project, Group: group, Rule: first.Rule, Reason: m.Reason, Suggestion: m.Suggestion}
 		if p := first.PrimaryPackage(); p != nil {

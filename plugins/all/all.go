@@ -6,6 +6,7 @@ import (
 	_ "github.com/deepward-oss/deepward/plugins/advisory/osv"            // advisory source
 	_ "github.com/deepward-oss/deepward/plugins/advisory/osvoffline"     // advisory source
 	_ "github.com/deepward-oss/deepward/plugins/analyzer/depvuln"        // analyzer
+	_ "github.com/deepward-oss/deepward/plugins/analyzer/majorconflict"  // analyzer
 	_ "github.com/deepward-oss/deepward/plugins/analyzer/outdated"       // analyzer
 	_ "github.com/deepward-oss/deepward/plugins/analyzer/sarifimport"    // analyzer
 	_ "github.com/deepward-oss/deepward/plugins/ecosystem/cargo"         // ecosystem

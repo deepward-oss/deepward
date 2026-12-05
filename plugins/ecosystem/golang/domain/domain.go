@@ -61,6 +61,9 @@ func BuildGraph(root, source string, mods []Module, graph []byte, scopes map[str
 		version string
 		id      string
 		direct  bool
+		// replaced marks modules replaced by another module, whose requested
+		// versions refer to the original module.
+		replaced bool
 	}
 	selected := map[string]sel{}
 	main := map[string]bool{}
@@ -84,7 +87,7 @@ func BuildGraph(root, source string, mods []Module, graph []byte, scopes map[str
 			continue
 		}
 		id := deps.NewPURL(deps.Go, name, version).String()
-		selected[m.Path] = sel{version: m.Version, id: id, direct: !m.Indirect}
+		selected[m.Path] = sel{version: m.Version, id: id, direct: !m.Indirect, replaced: m.Replace != nil}
 		if len(attrs) == 0 {
 			attrs = nil
 		}
@@ -111,7 +114,7 @@ func BuildGraph(root, source string, mods []Module, graph []byte, scopes map[str
 			continue
 		}
 		fromPath, fromVer, _ := strings.Cut(f[0], "@")
-		toPath, _, _ := strings.Cut(f[1], "@")
+		toPath, toVer, _ := strings.Cut(f[1], "@")
 		if toPath == "go" || toPath == "toolchain" || fromPath == "go" || fromPath == "toolchain" {
 			continue
 		}
@@ -127,7 +130,12 @@ func BuildGraph(root, source string, mods []Module, graph []byte, scopes map[str
 		if !ok || from.id == "" || from.version != fromVer {
 			continue
 		}
-		edges = append(edges, deps.Edge{From: from.id, To: to.id})
+		e := deps.Edge{From: from.id, To: to.id}
+		if !to.replaced {
+			// go mod graph prints the version the module's go.mod requires.
+			e.Requested = toVer
+		}
+		edges = append(edges, e)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("go mod graph output: %w", err)

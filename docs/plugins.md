@@ -14,7 +14,7 @@ built-in ones, is a plugin.
 | Kind | Contract | Orchestrated by | Built-in examples |
 |------|----------|-----------------|-------------------|
 | `ecosystem` | `sdk.Ecosystem` (+ optional `FactProducer`, `RemediationRealizer`, `AddonProvider`, `ToolDefiner`, `deps.VersionRegistry`, `deps.DependencyLister`) | engine | `maven`, `sbt`, `nuget`, `npm`, `go`, `cargo` |
-| `analyzer` | `sdk.Analyzer` | engine | `dependency-vulnerabilities`, `outdated-dependencies`, `sarif-import` |
+| `analyzer` | `sdk.Analyzer` | engine | `dependency-vulnerabilities`, `outdated-dependencies`, [`major-version-conflicts`](analyzers/major-version-conflicts.md), `sarif-import` |
 | `fact-producer` | `sdk.FactProducer` | engine | `sbom-import` |
 | `reporter` | `sdk.Reporter` | engine | `html`, `json`, `sarif` |
 | `platform` | `sdk.Platform` | engine (fix pipeline) | `gitlab`, `github` |
@@ -69,6 +69,25 @@ Analyzers report the modules of a package in `sdk.PackageLocation.Modules`
 (`sdk.ModuleRef`: ID, name, scope, direct). A graph without module nodes
 works exactly as before, so ecosystem plugins adopt modules when they can.
 
+### Requested versions
+
+An edge can carry the version or range the parent asks for, in the
+ecosystem's syntax, in `deps.Edge.Requested` (`"^1.14.0"`, `"[9.0.1, )"`,
+`"v1.2.0"`). Set it when the build output records it (npm and Yarn
+lockfiles, NuGet `project.assets.json`, `go mod graph`); `deps.NewGraph`
+keeps the first non-empty value when it merges duplicate edges.
+`deps.RequestedBy(ctx, project, graph, registry, nodeID)` returns what each
+parent package of a node asks for: the edge's value, or else what the
+registry's `deps.DependencyLister` lists for the parent at its resolved
+version (Maven and sbt read published POMs; npm reads the ranges in the
+registry metadata, which pnpm projects need). A lister returns ranges where
+the ecosystem declares ranges; `deps.ParseRequirement(eco, s).Highest(versions)`
+picks the version a fresh resolution would. Root and module parents are left
+out, and lister results are memoized per graph. `deps.SameLine(eco,
+requested, resolved)` tells whether a resolved version is on the
+compatibility line a request asks for (the first number for Maven, NuGet and
+Go, the semver caret line for npm and crates.io).
+
 For a pin of a transitive package, the dependency-vulnerabilities analyzer
 sets `sdk.PackageChange.Targets` to the manifests of `Graph.EntryModules`:
 the modules through which the package enters the project, without passing
@@ -80,7 +99,7 @@ single central place (Maven `dependencyManagement`) ignores `Targets`.
 
 Every analyzer returns `[]sdk.Finding`, one generic model modelled on SARIF
 2.1.0. It carries the analyzer, rule, kind (`vulnerability`, `outdated`,
-`license`, `code-issue` or your own), severity, message, locations (a file
+`license`, `code-issue`, `compatibility` or your own), severity, message, locations (a file
 region and/or a package with its dependency paths), references, aliases,
 free-form `properties`, and optional remediations. Reports, the quality
 gate, ignore rules and SARIF output handle every kind without changes.
@@ -89,7 +108,10 @@ A remediation is either a `PackageChange` (realized by the owning
 ecosystem's `RemediationRealizer`) or a list of `TextEdit`s that the fix
 pipeline applies directly. When there are several remediations, they are
 alternatives in order of preference: the fix pipeline tries them in order and
-publishes the first one that passes verification.
+publishes the first one that passes verification. A remediation with
+`Last` set is tried after the others whatever the configured order, for
+alternatives the analyzer expects to be rejected unless the user allows
+their side effects (such as a pin that crosses a library's major version).
 
 A remediation can declare in `Affects` the packages it may alter, as package
 URLs without version (`pkg:maven/org.example/lib`): for a pin or an upgrade,

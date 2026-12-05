@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -358,5 +359,50 @@ func TestConfig(t *testing.T) {
 	}
 	if New().ToolRequirements() != nil || !New().AppliesTo(sdk.Project{Ecosystem: ID}) || New().Produces()[0] != deps.FactDependencyGraph {
 		t.Error("contracts")
+	}
+}
+
+func TestDependencies(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.EscapedPath() != "/axios" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"versions":{"0.21.4":{"dependencies":{"follow-redirects":"^1.14.0","fsevents":"^2.0.0"},"optionalDependencies":{"fsevents":"^2.0.0"}},"1.6.0":{}}}`))
+	}))
+	defer srv.Close()
+	p := New()
+	p.cfg = Config{Registries: []Registry{{URL: srv.URL}}}
+	if err := p.Init(context.Background(), &sdktest.FakeHost{Run: sdk.RunSettings{NoCache: true}}); err != nil {
+		t.Fatal(err)
+	}
+	p.registry.http.Retries, p.registry.http.Backoff = 1, time.Millisecond
+	ctx := context.Background()
+	got, err := p.Dependencies(ctx, sdk.Project{}, "pkg:npm/axios", "0.21.4")
+	if err != nil || len(got) != 1 || got["follow-redirects"] != "^1.14.0" {
+		t.Fatalf("dependencies = %v, %v", got, err)
+	}
+	if got, err := p.Dependencies(ctx, sdk.Project{}, "pkg:npm/axios", "1.6.0"); err != nil || len(got) != 0 {
+		t.Errorf("no dependencies = %v, %v", got, err)
+	}
+	if vs, err := p.Versions(ctx, sdk.Project{}, "pkg:npm/axios"); err != nil || len(vs) != 2 {
+		t.Errorf("versions = %v, %v", vs, err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("the packument was fetched %d times", calls.Load())
+	}
+	if _, err := p.Dependencies(ctx, sdk.Project{}, "pkg:npm/axios", "9.9.9"); !errors.Is(err, deps.ErrPackageNotFound) {
+		t.Errorf("unknown version: %v", err)
+	}
+	if _, err := p.Dependencies(ctx, sdk.Project{}, "pkg:npm/missing", "1.0.0"); !errors.Is(err, deps.ErrPackageNotFound) {
+		t.Errorf("unknown package: %v", err)
+	}
+	if _, err := p.Dependencies(ctx, sdk.Project{}, "not a purl", "1"); err == nil {
+		t.Error("invalid purl")
+	}
+	if _, err := New().Dependencies(ctx, sdk.Project{}, "pkg:npm/axios", "1"); err == nil {
+		t.Error("not initialized")
 	}
 }

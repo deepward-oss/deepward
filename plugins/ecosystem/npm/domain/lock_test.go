@@ -92,8 +92,34 @@ func TestRecordedLockfiles(t *testing.T) {
 			if got := tree.Instances("lodash"); len(got) != 1 || got[0] != "4.17.20" {
 				t.Errorf("instances: %v", got)
 			}
+			// pnpm lockfiles record resolved versions only, not ranges.
+			want := "^1.14.0"
+			if strings.HasPrefix(name, "pnpm") {
+				want = ""
+			} else if name == "berry" {
+				want = "npm:^1.14.0"
+			}
+			if got := requested(t, tree, "pkg:npm/axios@0.21.4", "pkg:npm/follow-redirects@1.16.3"); got != want {
+				t.Errorf("requested = %q, want %q", got, want)
+			}
 		})
 	}
+}
+
+// requested returns the requested version of an edge of the tree's graph.
+func requested(t *testing.T, tree *Tree, from, to string) string {
+	t.Helper()
+	g, err := tree.Graph("project:npm:.", tree.Format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range g.Edges {
+		if e.From == from && e.To == to {
+			return e.Requested
+		}
+	}
+	t.Fatalf("no edge %s -> %s", from, to)
+	return ""
 }
 
 func TestNPMLockV1(t *testing.T) {
@@ -109,6 +135,9 @@ pkg:npm/lodash@4.17.20 runtime direct
 pkg:npm/minimist@1.2.5 development direct`
 	if got := summary(t, tree); got != want || tree.Format != "package-lock.json v1" {
 		t.Errorf("graph:\n%s", got)
+	}
+	if got := requested(t, tree, "pkg:npm/axios@0.21.4", "pkg:npm/follow-redirects@1.16.3"); got != "^1.14.0" {
+		t.Errorf("requested = %q", got)
 	}
 }
 
