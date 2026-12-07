@@ -125,8 +125,12 @@ func TestRun(t *testing.T) {
 	dir := t.TempDir()
 	cl := filepath.Join(dir, "CHANGELOG.md")
 	readme := filepath.Join(dir, "README.md")
-	os.WriteFile(cl, []byte(changelog), 0o644)
-	os.WriteFile(readme, []byte("deepward:0.6.0\n"), 0o644)
+	if err := os.WriteFile(cl, []byte(changelog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readme, []byte("deepward:0.6.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	if code := run([]string{"-changelog", cl, "-from", "v0.6.0", "-files", readme, "-date", "2026-12-08"}, &out); code != 0 || out.String() != "version=0.6.1\nbump=patch\n" {
 		t.Fatalf("dry run: %d %q", code, out.String())
