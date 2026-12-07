@@ -1,4 +1,5 @@
-# Publishes a release when a vX.Y.Z tag is pushed (see docs/versioning.md).
+# Publishes a release when a vX.Y.Z tag is pushed, or when auto-release
+# calls it with the tag it created (see docs/versioning.md).
 # Actions are pinned to commit SHAs because this workflow can write releases
 # and packages.
 name: release
@@ -6,15 +7,28 @@ name: release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag to release, e.g. v0.7.0
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+env:
+  # A tag pushed by a workflow with GITHUB_TOKEN starts no workflow, so
+  # auto-release calls this one and passes the tag.
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -25,7 +39,7 @@ jobs:
       - run: make licenses
       - name: CHANGELOG.md has a section for this version
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           grep -q "^## \[${version}\] - " CHANGELOG.md || {
             echo "::error::CHANGELOG.md has no '## [${version}] - <date>' section"
             exit 1
@@ -40,6 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.TAG }}
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -55,7 +70,7 @@ jobs:
 
       - name: Release notes from CHANGELOG.md
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           awk -v v="$version" '
             index($0, "## [" v "]") == 1 { found = 1; next }
             /^## \[/ { if (found) exit }

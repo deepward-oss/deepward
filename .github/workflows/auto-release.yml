@@ -1,0 +1,105 @@
+# Releases on every push to main whose CHANGELOG.md "Unreleased" section has
+# entries. The kinds of changes there pick the version (docs/versioning.md):
+# only Fixed/Security make a patch release, anything else a minor one; from
+# 1.0 on, Removed and **Breaking** entries make a major one. The workflow
+# commits the changelog and docs as "Release X.Y.Z" to main, tags it, calls
+# the release workflow and merges main back into develop.
+# Actions are pinned to commit SHAs because this workflow pushes to main.
+name: auto-release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to raise (auto reads CHANGELOG.md)
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # release commit and tag
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main # the tip, which may have moved since this run was queued
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Next version
+        id: next
+        env:
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          current=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*')
+          go run ./internal/tools/release -from "$current" -bump "$BUMP" -write | tee -a "$GITHUB_OUTPUT"
+
+      - name: Tests
+        if: steps.next.outputs.version != ''
+        run: make cover-check
+
+      - name: Commit, tag and push
+        if: steps.next.outputs.version != ''
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+          BUMP: ${{ steps.next.outputs.bump }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release ${VERSION}" -m "Automatic ${BUMP} release from the Unreleased section of CHANGELOG.md."
+          git tag -a "v${VERSION}" -m "v${VERSION}"
+          git push --atomic origin HEAD:main "v${VERSION}"
+          echo "### Released v${VERSION} (${BUMP})" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    permissions:
+      contents: write # GitHub release
+      packages: write # ghcr.io image
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: v${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
+  sync-develop:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # merge main into develop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Merge main into develop
+        run: |
+          if ! git ls-remote --exit-code --heads origin develop >/dev/null; then
+            echo "No develop branch on origin, nothing to sync."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main develop
+          git checkout -B develop origin/develop
+          if git merge --no-edit origin/main; then
+            git push origin develop
+          else
+            echo "::warning::main does not merge cleanly into develop; merge it by hand so the next release keeps its changelog."
+            git merge --abort
+          fi
