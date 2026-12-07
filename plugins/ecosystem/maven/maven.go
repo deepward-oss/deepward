@@ -131,7 +131,7 @@ func (p *Plugin) Detect(ctx context.Context, ws *sdk.Workspace) ([]sdk.Project, 
 	poms := map[string]*domain.POM{}
 	var order []string
 	err := ws.Walk(func(rel string, d fs.DirEntry) error {
-		if d.IsDir() || path.Base(rel) != "pom.xml" {
+		if d.IsDir() || path.Base(rel) != "pom.xml" || isResourcePOM(rel) {
 			return nil
 		}
 		data, err := fs.ReadFile(ws.FS, rel)
@@ -201,6 +201,19 @@ func (p *Plugin) Detect(ctx context.Context, ws *sdk.Workspace) ([]sdk.Project, 
 	}
 	sort.Slice(projects, func(i, j int) bool { return projects[i].ID < projects[j].ID })
 	return projects, nil
+}
+
+// isResourcePOM reports whether a pom.xml lies under src/main/resources or
+// src/test/resources of a module: there it is data, such as an archetype
+// template or a test fixture, never a module Maven builds.
+func isResourcePOM(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for i := 0; i+2 < len(parts)-1; i++ {
+		if parts[i] == "src" && (parts[i+1] == "main" || parts[i+1] == "test") && parts[i+2] == "resources" {
+			return true
+		}
+	}
+	return false
 }
 
 // Produces implements sdk.FactProducer.

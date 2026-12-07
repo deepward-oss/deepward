@@ -32,6 +32,14 @@ func TestHelperProcess(t *testing.T) {
 	switch args[0] {
 	case "version":
 		fmt.Printf("Apache Maven %s\nJava version: 17\n", args[1])
+	case "counted":
+		f, err := os.OpenFile(args[1], os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			fmt.Fprintln(f, "probe")
+			f.Close()
+		}
+		time.Sleep(50 * time.Millisecond)
+		fmt.Printf("Apache Maven %s\n", args[2])
 	case "env":
 		env := os.Environ()
 		sort.Strings(env)
@@ -123,6 +131,40 @@ func TestResolveProbesVersionAndChecksConstraint(t *testing.T) {
 	}
 	if _, err := none.Require(context.Background(), sdk.ToolRequirement{Name: "sbt", Constraint: "~~1"}, nil); !errors.Is(err, sdk.ErrToolVersionMismatch) {
 		t.Errorf("bad constraint: %v", err)
+	}
+}
+
+func TestProbeIsSharedAcrossProjects(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "probes")
+	tc := newChain(t, nil, &scripted{id: "wrapper", cmd: helper("counted", log, "3.9.16")})
+	req := sdk.ToolRequirement{Name: "mvn", Constraint: ">=3.6.3"}
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			_, err := tc.Require(context.Background(), req, &sdk.Project{ID: fmt.Sprintf("maven:p%d", i), Dir: fmt.Sprintf("p%d", i)})
+			errs <- err
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "probe"); n != 1 {
+		t.Errorf("the shared wrapper was probed %d times, want 1", n)
+	}
+}
+
+func TestNotFoundNamesFailedCandidates(t *testing.T) {
+	tc := newChain(t, map[string]sdk.ToolSettings{"mvn": {VersionPattern: `NOPE (\S+)`}},
+		&scripted{id: "config-path"}, &scripted{id: "wrapper", cmd: helper("version", "3.9.16")}, &scripted{id: "path"})
+	_, err := tc.Require(context.Background(), sdk.ToolRequirement{Name: "mvn"}, nil)
+	if !errors.Is(err, sdk.ErrToolNotFound) || !strings.Contains(err.Error(), "tried: config-path, wrapper, path; wrapper: version probe failed: version not found") {
+		t.Errorf("not found: %v", err)
 	}
 }
 

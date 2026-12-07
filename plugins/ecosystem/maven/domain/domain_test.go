@@ -117,6 +117,11 @@ func TestParsePOMEdgeCases(t *testing.T) {
 	if _, err := ParsePOM([]byte("<project>&bogus;</project>")); err == nil {
 		t.Log("unknown entity accepted in non-strict mode")
 	}
+	// Archetype templates put Velocity comments before the root element.
+	tmpl := "#set( $d = '$' )\n## license header\n<project><groupId>g</groupId></project>\n## trailer\n"
+	if p, err := ParsePOM([]byte(tmpl)); err != nil || p.GroupID.Text != "g" {
+		t.Errorf("text outside the root: %+v %v", p, err)
+	}
 }
 
 func TestParseTreesAndBuildGraph(t *testing.T) {

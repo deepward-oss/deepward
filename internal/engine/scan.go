@@ -32,7 +32,7 @@ func (e *Engine) Detect(ctx context.Context, ws *sdk.Workspace, runs *runLog) []
 			continue
 		}
 		var projects []sdk.Project
-		err := guard(ctx, e.pluginTimeout(), func(ctx context.Context) error {
+		err := e.guarded(ctx, func(ctx context.Context) error {
 			var err error
 			projects, err = eco.Detect(ctx, ws)
 			return err
@@ -242,7 +242,7 @@ func (e *Engine) runTask(ctx context.Context, ws *sdk.Workspace, t task, project
 	defer func() {
 		e.progress(ctx, "analyzer finished", "analyzer", id, "project", run.Project, "status", run.Status, "findings", len(found), "duration", e.since(start))
 	}()
-	err := guard(ctx, e.pluginTimeout(), func(ctx context.Context) error {
+	err := e.guarded(ctx, func(ctx context.Context) error {
 		fs, err := t.analyzer.Analyze(ctx, req)
 		found = fs
 		return err

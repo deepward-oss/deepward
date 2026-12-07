@@ -7,6 +7,20 @@ All notable changes to Deepward are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Maven: a `pom.xml` with text outside its root element, such as the `##`
+  comments of a Velocity archetype template, made project detection panic,
+  so no Maven project of the repository was scanned.
+- Maven: a `pom.xml` under `src/main/resources` or `src/test/resources`
+  (archetype templates, test fixtures) is no longer detected as a project.
+- A wrapper such as `mvnw` is probed once per run instead of once per
+  project, so parallel first runs no longer race while it installs its
+  distribution and report the tool as not found.
+- `tool-not-found` errors name the candidates that were found but failed,
+  such as a wrapper whose version probe failed.
+- A plugin panic is logged with its stack trace.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

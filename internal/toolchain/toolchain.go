@@ -71,6 +71,16 @@ type Toolchain struct {
 	defs      map[string]sdk.ToolDefinition
 	mu        sync.Mutex
 	cache     map[string]*Diagnosis
+	probes    map[string]*probeResult
+}
+
+// probeResult is the version probe of one candidate command, shared by every
+// project that resolves to it: a wrapper such as mvnw is probed once per run,
+// so parallel first runs do not race while it installs its distribution.
+type probeResult struct {
+	once    sync.Once
+	version string
+	err     error
 }
 
 // New validates settings and builds a toolchain.
@@ -84,7 +94,7 @@ func New(opts Options) (*Toolchain, error) {
 	if opts.ProbeTimeout <= 0 {
 		opts.ProbeTimeout = 2 * time.Minute
 	}
-	t := &Toolchain{opts: opts, resolvers: map[string]sdk.ToolResolver{}, defs: map[string]sdk.ToolDefinition{}, cache: map[string]*Diagnosis{}}
+	t := &Toolchain{opts: opts, resolvers: map[string]sdk.ToolResolver{}, defs: map[string]sdk.ToolDefinition{}, cache: map[string]*Diagnosis{}, probes: map[string]*probeResult{}}
 	for _, r := range opts.Resolvers {
 		t.resolvers[r.Info().ID] = r
 	}
@@ -264,10 +274,20 @@ func (t *Toolchain) resolve(ctx context.Context, req sdk.ToolRequirement, projec
 		return d
 	}
 	tried := make([]string, 0, len(d.Attempts))
+	var failures []string
 	for _, a := range d.Attempts {
 		tried = append(tried, a.Resolver)
+		if a.Outcome != "not found" && a.Outcome != "resolver not available" {
+			failures = append(failures, a.Resolver+": "+a.Outcome)
+		}
 	}
-	d.Err = &sdk.ToolError{Tool: req.Name, Reason: sdk.ErrToolNotFound, Detail: fmt.Sprintf("%s (tried: %s)", req.Name, strings.Join(tried, ", "))}
+	detail := fmt.Sprintf("%s (tried: %s)", req.Name, strings.Join(tried, ", "))
+	if len(failures) > 0 {
+		// A candidate that was found but failed (such as a wrapper whose
+		// version probe failed) is the real reason, not a missing tool.
+		detail = fmt.Sprintf("%s (tried: %s; %s)", req.Name, strings.Join(tried, ", "), strings.Join(failures, "; "))
+	}
+	d.Err = &sdk.ToolError{Tool: req.Name, Reason: sdk.ErrToolNotFound, Detail: detail}
 	return d
 }
 
@@ -284,6 +304,19 @@ func (t *Toolchain) probe(ctx context.Context, def sdk.ToolDefinition, s sdk.Too
 	if len(def.VersionArgs) == 0 || def.VersionPattern == "" {
 		return "", nil
 	}
+	key := def.Name + "\x00" + strings.Join(cand.Command, "\x00")
+	t.mu.Lock()
+	p, ok := t.probes[key]
+	if !ok {
+		p = &probeResult{}
+		t.probes[key] = p
+	}
+	t.mu.Unlock()
+	p.once.Do(func() { p.version, p.err = t.probeOnce(ctx, def, s, cand) })
+	return p.version, p.err
+}
+
+func (t *Toolchain) probeOnce(ctx context.Context, def sdk.ToolDefinition, s sdk.ToolSettings, cand *sdk.ToolCandidate) (string, error) {
 	re, err := regexp.Compile("(?m)" + def.VersionPattern)
 	if err != nil {
 		return "", err
