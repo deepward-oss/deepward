@@ -252,3 +252,49 @@ func TestWarningsPerRun(t *testing.T) {
 		t.Errorf("Init must clear the warnings of an earlier run: %+v", w)
 	}
 }
+
+func TestAdviceForMavenConflict(t *testing.T) {
+	a, req := setup(t, mavenGraph(t, "2.0"), listing())
+	got, err := a.Analyze(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snake sdk.Finding
+	for _, f := range got {
+		if strings.HasPrefix(f.Locations[0].Package.PURL, "pkg:maven/org.yaml/snakeyaml") {
+			snake = f
+		}
+	}
+	advice, err := a.Advise(context.Background(), snake)
+	if err != nil || len(advice) != 2 {
+		t.Fatalf("advice = %q %v", advice, err)
+	}
+	if advice[0] != "Upgrade `com.fasterxml.jackson.dataformat:jackson-dataformat-yaml` (now 2.15.0) to a release that asks for `org.yaml:snakeyaml` 2.x, then run `deepward fix` again." {
+		t.Errorf("upgrade advice = %q", advice[0])
+	}
+	for _, want := range []string{"```yaml\nignore:\n  - id: major-version-conflict\n    purl: pkg:maven/org.yaml/snakeyaml\n",
+		"reason: com.fasterxml.jackson.dataformat:jackson-dataformat-yaml 2.15.0 works with org.yaml:snakeyaml 2.x"} {
+		if !strings.Contains(advice[1], want) {
+			t.Errorf("ignore advice lacks %q:\n%s", want, advice[1])
+		}
+	}
+}
+
+func TestAdviceForNPMCaretLine(t *testing.T) {
+	f := sdk.Finding{Rule: Rule, Locations: []sdk.Location{{Package: &sdk.PackageLocation{PURL: "pkg:npm/axios@0.27.2"}}},
+		Properties: map[string]any{
+			"package":      map[string]any{"name": "axios", "version": "0.27.2"},
+			"parent":       map[string]any{"name": "client", "version": "1.0.0"},
+			"resolvedLine": "0.27",
+		}}
+	advice, err := New().Advise(context.Background(), f)
+	if err != nil || len(advice) != 2 || !strings.Contains(advice[0], "`axios` 0.27.x") || !strings.Contains(advice[1], "purl: pkg:npm/axios\n") {
+		t.Errorf("advice = %q %v", advice, err)
+	}
+	if advice, _ := New().Advise(context.Background(), sdk.Finding{Rule: "other"}); advice != nil {
+		t.Error("other rules get no advice")
+	}
+	if advice, _ := New().Advise(context.Background(), sdk.Finding{Rule: Rule}); advice != nil {
+		t.Error("no properties, no advice")
+	}
+}

@@ -131,7 +131,7 @@ func TestGuardNotEnabled(t *testing.T) {
 		t.Errorf("default guards: %v", ids)
 	}
 	var none *fixGuards
-	if none.newFindings(&sdk.ScanResult{}, sdk.Project{}) != nil || len(none.analyzers(nil)) != 0 {
+	if none.newFindings(&sdk.ScanResult{}, sdk.Project{}, nil) != nil || len(none.analyzers(nil)) != 0 {
 		t.Error("nil guards")
 	}
 	if v := guardVerdict([]sdk.Finding{{Rule: "r", Message: "a"}, {Message: "b"}}); v.why != "a (and 1 more)" || v.guard != "r" {

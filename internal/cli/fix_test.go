@@ -114,3 +114,74 @@ func TestRepoFromURL(t *testing.T) {
 		}
 	}
 }
+
+// guardHarness adds a "conflicts" guard that reports lib at 2.0, so the
+// only fix of lib is rejected by the guard.
+func guardHarness(t *testing.T, config string) (*harness, *sdktest.FakePlatform) {
+	platform := &sdktest.FakePlatform{ID: "gitlab", Domain: "git.acme.local"}
+	conflicts := &sdktest.FakeAnalyzer{ID: "conflicts", Func: func(_ context.Context, req sdk.AnalyzeRequest) ([]sdk.Finding, error) {
+		data, _ := fs.ReadFile(req.Workspace.FS, "app/versions.txt")
+		if !strings.Contains(string(data), "lib=2.0") {
+			return nil, nil
+		}
+		return []sdk.Finding{{Rule: "conflict", Kind: sdk.KindCompatibility, Severity: sdk.SeverityLow, Title: "major version conflict",
+			Message: "lib 2.0 is resolved, but parent 1.0 asks for 1.x", Locations: []sdk.Location{{Package: &sdk.PackageLocation{PURL: "pkg:maven/g/lib@2.0"}}}}}, nil
+	}}
+	h := newHarness(t, append(fixPlugins(platform), conflicts)...)
+	h.write("app/versions.txt", "lib=1.0\n")
+	h.write("deepward.yaml", "fix:\n  guards: [conflicts]\n"+config)
+	h.env["DEEPWARD_GITLAB_TOKEN"] = "glpat-x"
+	h.env["GITLAB_CI"] = "true"
+	h.env["CI_PROJECT_URL"] = "https://git.acme.local/team/billing"
+	h.env["CI_PROJECT_PATH"] = "team/billing"
+	h.env["CI_DEFAULT_BRANCH"] = "main"
+	return h, platform
+}
+
+func TestFixGuardedSummaries(t *testing.T) {
+	h, _ := guardHarness(t, "")
+	if code := h.run("fix"); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, h.stderr.String())
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "manual: maven:app CVE-1") || !strings.Contains(out, "set fix.guarded.publish") {
+		t.Errorf("manual with hint:\n%s", out)
+	}
+	h, platform := guardHarness(t, "  guarded:\n    publish: true\n")
+	if code := h.run("fix"); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, h.stderr.String())
+	}
+	out := h.stdout.String()
+	for _, want := range []string{"### Deepward: [needs decision] fix vulnerabilities: g:lib 1.0 → 2.0 in app", "labels: dependencies, security, deepward-needs-decision",
+		"NEEDS DECISION: pkg:maven/g/lib: lib 2.0 is resolved, but parent 1.0 asks for 1.x", "(0 unverified, 1 needing a decision), 0 manual"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "set fix.guarded.publish") {
+		t.Errorf("no hint when decision requests are on:\n%s", out)
+	}
+	if code := h.run("fix", "--publish"); code != ExitOK || !strings.Contains(h.stdout.String(), "created: ") || !platform.Repo.CRs[0].Draft {
+		t.Fatalf("publish: %d %s", code, h.stdout.String())
+	}
+	_ = platform.Repo.CloseChangeRequest(context.Background(), platform.Repo.CRs[0].ID)
+	if code := h.run("fix", "--publish"); code != ExitOK || !strings.Contains(h.stdout.String(), "dismissed (closed by a human, conflicts unchanged): https://fake/cr/") {
+		t.Errorf("dismissed: %s", h.stdout.String())
+	}
+}
+
+func TestFixGuardedPublishWarningsAndLimit(t *testing.T) {
+	h, platform := guardHarness(t, "  guarded:\n    publish: true\n")
+	platform.Repo = sdktest.NewFakeRepo("main")
+	platform.Repo.NoDrafts = true
+	if code := h.run("fix", "--publish"); code != ExitOK || !strings.Contains(h.stdout.String(), "warning: the platform did not create a draft") {
+		t.Errorf("no drafts: %s", h.stdout.String())
+	}
+	h, _ = guardHarness(t, "  guarded:\n    publish: true\n    limit: 0\n")
+	if code := h.run("fix", "--publish"); code != ExitOK || !strings.Contains(h.stdout.String(), "deferred (decision request limit reached): Deepward: [needs decision]") {
+		t.Errorf("limit: %s", h.stdout.String())
+	}
+	h, _ = guardHarness(t, "")
+	if code := h.run("fix", "--publish"); code != ExitOK || !strings.Contains(h.stdout.String(), "set fix.guarded.publish") {
+		t.Errorf("publish hint: %s", h.stdout.String())
+	}
+}

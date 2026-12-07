@@ -96,12 +96,14 @@ func (e *FakeEcosystem) ToolDefinitions() []sdk.ToolDefinition { return e.Tools 
 
 // FakeAnalyzer returns findings computed by Func.
 type FakeAnalyzer struct {
-	ID       string
-	Needs    []string
-	Scoped   sdk.AnalyzerScope
-	Func     func(ctx context.Context, req sdk.AnalyzeRequest) ([]sdk.Finding, error)
-	Settings *FakeSettings
-	Calls    atomic.Int64
+	ID     string
+	Needs  []string
+	Scoped sdk.AnalyzerScope
+	Func   func(ctx context.Context, req sdk.AnalyzeRequest) ([]sdk.Finding, error)
+	// AdviceFunc answers sdk.GuardAdvisor calls; nil gives no advice.
+	AdviceFunc func(ctx context.Context, f sdk.Finding) ([]string, error)
+	Settings   *FakeSettings
+	Calls      atomic.Int64
 }
 
 // FakeSettings is the configuration of FakeAnalyzer.
@@ -141,6 +143,16 @@ func (a *FakeAnalyzer) Analyze(ctx context.Context, req sdk.AnalyzeRequest) ([]s
 	}
 	return a.Func(ctx, req)
 }
+
+// Advise implements sdk.GuardAdvisor.
+func (a *FakeAnalyzer) Advise(ctx context.Context, f sdk.Finding) ([]string, error) {
+	if a.AdviceFunc == nil {
+		return nil, nil
+	}
+	return a.AdviceFunc(ctx, f)
+}
+
+var _ sdk.GuardAdvisor = (*FakeAnalyzer)(nil)
 
 // ConfigTarget implements sdk.Configurable when Settings is set.
 func (a *FakeAnalyzer) ConfigTarget() any {
@@ -350,6 +362,8 @@ type FakePlatform struct {
 	ID     string
 	Domain string
 	Repo   *FakeRepo
+	// NoClosedLookup hides the repository's sdk.ClosedChangeRequestFinder.
+	NoClosedLookup bool
 }
 
 // Info implements sdk.Plugin.
@@ -368,6 +382,9 @@ func (p *FakePlatform) Connect(_ context.Context, cfg sdk.PlatformConfig) (sdk.P
 	if p.Repo == nil {
 		p.Repo = NewFakeRepo("main")
 	}
+	if p.NoClosedLookup {
+		return struct{ sdk.PlatformClient }{p.Repo}, nil
+	}
 	return p.Repo, nil
 }
 
@@ -381,6 +398,9 @@ type FakeRepo struct {
 	CRs      []sdk.ChangeRequest
 	Comments map[string][]string
 	Writes   []string
+	// NoDrafts makes the repository create and keep every request as a
+	// regular one, like a repository without draft support.
+	NoDrafts bool
 	next     int
 }
 
@@ -454,7 +474,7 @@ func (r *FakeRepo) CreateChangeRequest(_ context.Context, spec sdk.ChangeRequest
 	defer r.mu.Unlock()
 	r.next++
 	cr := sdk.ChangeRequest{ID: strconv.Itoa(r.next), URL: "https://fake/cr/" + strconv.Itoa(r.next), Title: spec.Title, Body: spec.Body,
-		SourceBranch: spec.SourceBranch, TargetBranch: spec.TargetBranch, Labels: spec.Labels, State: "open"}
+		SourceBranch: spec.SourceBranch, TargetBranch: spec.TargetBranch, Labels: spec.Labels, State: "open", Draft: spec.Draft && !r.NoDrafts}
 	r.CRs = append(r.CRs, cr)
 	r.Writes = append(r.Writes, "create:"+spec.SourceBranch)
 	return cr, nil
@@ -467,6 +487,7 @@ func (r *FakeRepo) UpdateChangeRequest(_ context.Context, id string, spec sdk.Ch
 	for i := range r.CRs {
 		if r.CRs[i].ID == id {
 			r.CRs[i].Title, r.CRs[i].Body, r.CRs[i].Labels = spec.Title, spec.Body, spec.Labels
+			r.CRs[i].Draft = spec.Draft && !r.NoDrafts
 			r.Writes = append(r.Writes, "update:"+id)
 			return r.CRs[i], nil
 		}
@@ -496,3 +517,45 @@ func (r *FakeRepo) Comment(_ context.Context, id, body string) error {
 	r.Writes = append(r.Writes, "comment:"+id)
 	return nil
 }
+
+// MergeChangeRequest marks a request as merged, as a human merging it would.
+func (r *FakeRepo) MergeChangeRequest(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.CRs {
+		if r.CRs[i].ID == id {
+			r.CRs[i].State = sdk.ChangeRequestMerged
+			return nil
+		}
+	}
+	return fmt.Errorf("no change request %s", id)
+}
+
+// ReopenChangeRequest reopens a closed request, as a human would.
+func (r *FakeRepo) ReopenChangeRequest(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.CRs {
+		if r.CRs[i].ID == id {
+			r.CRs[i].State = sdk.ChangeRequestOpen
+			return nil
+		}
+	}
+	return fmt.Errorf("no change request %s", id)
+}
+
+// LastClosedChangeRequest implements sdk.ClosedChangeRequestFinder: the
+// latest closed or merged request of the branch, in creation order.
+func (r *FakeRepo) LastClosedChangeRequest(_ context.Context, branch string) (sdk.ChangeRequest, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.CRs) - 1; i >= 0; i-- {
+		cr := r.CRs[i]
+		if cr.SourceBranch == branch && cr.State != sdk.ChangeRequestOpen {
+			return cr, true, nil
+		}
+	}
+	return sdk.ChangeRequest{}, false, nil
+}
+
+var _ sdk.ClosedChangeRequestFinder = (*FakeRepo)(nil)

@@ -132,6 +132,38 @@ func (a *Analyzer) Analyze(ctx context.Context, req sdk.AnalyzeRequest) ([]sdk.F
 	return out, nil
 }
 
+var _ sdk.GuardAdvisor = (*Analyzer)(nil)
+
+// Advise implements sdk.GuardAdvisor from the finding's properties and
+// location only: upgrade the parent to a release on the resolved line, or
+// allow the conflict with an ignore rule.
+func (a *Analyzer) Advise(_ context.Context, f sdk.Finding) ([]string, error) {
+	if f.Rule != Rule {
+		return nil, nil
+	}
+	pkg, _ := f.Properties["package"].(map[string]any)
+	parent, _ := f.Properties["parent"].(map[string]any)
+	name, _ := pkg["name"].(string)
+	parentName, _ := parent["name"].(string)
+	parentVersion, _ := parent["version"].(string)
+	line, _ := f.Properties["resolvedLine"].(string)
+	if name == "" || parentName == "" || line == "" {
+		return nil, nil
+	}
+	var purl string
+	if p := f.PrimaryPackage(); p != nil {
+		purl = withoutVersion(p.PURL)
+	}
+	out := []string{fmt.Sprintf("Upgrade `%s` (now %s) to a release that asks for `%s` %s.x, then run `deepward fix` again.",
+		parentName, parentVersion, name, line)}
+	if purl != "" {
+		out = append(out, fmt.Sprintf("If `%s` %s works with `%s` %s.x, allow the conflict in `deepward.yaml` and merge this request:\n\n"+
+			"```yaml\nignore:\n  - id: %s\n    purl: %s\n    reason: %s %s works with %s %s.x\n```",
+			parentName, parentVersion, name, line, Rule, purl, parentName, parentVersion, name, line))
+	}
+	return out, nil
+}
+
 // Message returns the message of a conflict finding.
 func Message(pkg, resolved, parent, parentVersion, requested string) string {
 	return fmt.Sprintf("%s %s is resolved, but %s %s asks for %s", pkg, resolved, parent, parentVersion, requested)

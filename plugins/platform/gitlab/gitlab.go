@@ -181,15 +181,45 @@ type mergeRequest struct {
 	TargetBranch string   `json:"target_branch"`
 	Labels       []string `json:"labels"`
 	State        string   `json:"state"`
+	Draft        bool     `json:"draft"`
+	UpdatedAt    string   `json:"updated_at"`
+}
+
+// draftPrefix marks a draft merge request; GitLab derives the draft state
+// from the title.
+const draftPrefix = "Draft: "
+
+// splitDraft removes a draft prefix from a title and reports whether there
+// was one. GitLab accepts "Draft:", "[Draft]" and "(Draft)" in any case.
+func splitDraft(title string) (string, bool) {
+	lower := strings.ToLower(title)
+	for _, p := range []string{"draft:", "[draft]", "(draft)"} {
+		if strings.HasPrefix(lower, p) {
+			return strings.TrimLeft(title[len(p):], " "), true
+		}
+	}
+	return title, false
+}
+
+func draftTitle(spec sdk.ChangeRequestSpec) string {
+	if t, _ := splitDraft(spec.Title); spec.Draft {
+		return draftPrefix + t
+	}
+	return spec.Title
 }
 
 func (m mergeRequest) toSDK() sdk.ChangeRequest {
-	state := "open"
-	if m.State != "opened" && m.State != "" {
-		state = "closed"
+	state := sdk.ChangeRequestOpen
+	switch m.State {
+	case "opened", "":
+	case "merged":
+		state = sdk.ChangeRequestMerged
+	default:
+		state = sdk.ChangeRequestClosed
 	}
-	return sdk.ChangeRequest{ID: strconv.Itoa(m.IID), URL: m.WebURL, Title: m.Title, Body: m.Description, SourceBranch: m.SourceBranch,
-		TargetBranch: m.TargetBranch, Labels: m.Labels, State: state}
+	title, prefixed := splitDraft(m.Title)
+	return sdk.ChangeRequest{ID: strconv.Itoa(m.IID), URL: m.WebURL, Title: title, Body: m.Description, SourceBranch: m.SourceBranch,
+		TargetBranch: m.TargetBranch, Labels: m.Labels, State: state, Draft: m.Draft || prefixed}
 }
 
 // ListChangeRequests implements sdk.PlatformClient.
@@ -276,7 +306,7 @@ func (c *Client) Commit(ctx context.Context, req sdk.CommitRequest) (string, err
 // CreateChangeRequest implements sdk.PlatformClient.
 func (c *Client) CreateChangeRequest(ctx context.Context, spec sdk.ChangeRequestSpec) (sdk.ChangeRequest, error) {
 	var m mergeRequest
-	body := map[string]any{"source_branch": spec.SourceBranch, "target_branch": spec.TargetBranch, "title": spec.Title,
+	body := map[string]any{"source_branch": spec.SourceBranch, "target_branch": spec.TargetBranch, "title": draftTitle(spec),
 		"description": spec.Body, "labels": strings.Join(spec.Labels, ","), "remove_source_branch": true}
 	if _, err := c.do(ctx, http.MethodPost, "/projects/"+c.project+"/merge_requests", body, &m); err != nil {
 		return sdk.ChangeRequest{}, err
@@ -287,12 +317,39 @@ func (c *Client) CreateChangeRequest(ctx context.Context, spec sdk.ChangeRequest
 // UpdateChangeRequest implements sdk.PlatformClient.
 func (c *Client) UpdateChangeRequest(ctx context.Context, id string, spec sdk.ChangeRequestSpec) (sdk.ChangeRequest, error) {
 	var m mergeRequest
-	body := map[string]any{"title": spec.Title, "description": spec.Body, "labels": strings.Join(spec.Labels, ",")}
+	body := map[string]any{"title": draftTitle(spec), "description": spec.Body, "labels": strings.Join(spec.Labels, ",")}
 	if _, err := c.do(ctx, http.MethodPut, "/projects/"+c.project+"/merge_requests/"+id, body, &m); err != nil {
 		return sdk.ChangeRequest{}, err
 	}
 	return m.toSDK(), nil
 }
+
+// LastClosedChangeRequest implements sdk.ClosedChangeRequestFinder: the
+// latest updated of the most recent closed and merged requests of a branch.
+func (c *Client) LastClosedChangeRequest(ctx context.Context, branch string) (sdk.ChangeRequest, bool, error) {
+	var best *mergeRequest
+	var bestAt time.Time
+	for _, state := range []string{"closed", "merged"} {
+		q := url.Values{"state": {state}, "source_branch": {branch}, "order_by": {"updated_at"}, "sort": {"desc"}, "per_page": {"1"}}
+		var mrs []mergeRequest
+		if _, err := c.do(ctx, http.MethodGet, "/projects/"+c.project+"/merge_requests?"+q.Encode(), nil, &mrs); err != nil {
+			return sdk.ChangeRequest{}, false, err
+		}
+		if len(mrs) == 0 {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339, mrs[0].UpdatedAt)
+		if best == nil || at.After(bestAt) {
+			best, bestAt = &mrs[0], at
+		}
+	}
+	if best == nil {
+		return sdk.ChangeRequest{}, false, nil
+	}
+	return best.toSDK(), true, nil
+}
+
+var _ sdk.ClosedChangeRequestFinder = (*Client)(nil)
 
 // CloseChangeRequest implements sdk.PlatformClient.
 func (c *Client) CloseChangeRequest(ctx context.Context, id string) error {

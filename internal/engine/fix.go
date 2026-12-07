@@ -35,6 +35,13 @@ type FixItem struct {
 	Unverified bool `json:"unverified,omitempty"`
 	// VerifyFailure says why verification failed.
 	VerifyFailure string `json:"verifyFailure,omitempty"`
+	// Guarded is set when the change was rejected only because of new guard
+	// findings and is published in a decision request (fix.guarded.publish);
+	// Guards describes those findings.
+	Guarded bool        `json:"guarded,omitempty"`
+	Guards  []GuardNote `json:"guards,omitempty"`
+	// guardFindings are the guard findings the change brings.
+	guardFindings []sdk.Finding
 	// Tasks are the post tasks that ran for the change request.
 	Tasks []string `json:"tasks,omitempty"`
 	// remedy is the remediation the item applies, realized again when the
@@ -61,11 +68,28 @@ type ChangeSet struct {
 	// not built.
 	NotBuilt bool `json:"notBuilt"`
 	// Unverified is set when an item of the change failed verification.
-	Unverified bool     `json:"unverified"`
-	Labels     []string `json:"labels"`
+	Unverified bool `json:"unverified"`
+	// Guarded is set when an item of the change brings new guard findings:
+	// the request is a draft decision request (fix.guarded.publish).
+	Guarded bool     `json:"guarded"`
+	Labels  []string `json:"labels"`
 	// CustomTitle is set when Title comes from a fix.title pattern; the
 	// commit subject is then the title itself.
 	CustomTitle bool `json:"-"`
+}
+
+// GuardNote is a guard finding that a change of a decision request brings.
+type GuardNote struct {
+	Analyzer    string         `json:"analyzer"`
+	Rule        string         `json:"rule"`
+	Title       string         `json:"title,omitempty"`
+	Message     string         `json:"message"`
+	Package     string         `json:"package,omitempty"`
+	Fingerprint string         `json:"fingerprint"`
+	Properties  map[string]any `json:"properties,omitempty"`
+	// Advice comes from the analyzer (sdk.GuardAdvisor); empty when it gives
+	// none.
+	Advice []string `json:"advice,omitempty"`
 }
 
 // ManualFix is a finding that needs a human.
@@ -76,6 +100,10 @@ type ManualFix struct {
 	Package    string `json:"package,omitempty"`
 	Reason     string `json:"reason"`
 	Suggestion string `json:"suggestion,omitempty"`
+	// Decidable is set when a guard rejected the target and one of its
+	// alternatives cleared the targeted findings: with fix.guarded.publish,
+	// it would be published in a decision request.
+	Decidable bool `json:"decidable,omitempty"`
 }
 
 // FailedFix is a group whose edits did not pass verification.
@@ -166,6 +194,7 @@ func (e *Engine) PlanFixes(ctx context.Context) (*FixPlan, error) {
 			plan.ChangeSets = append(plan.ChangeSets, *o.cs)
 		}
 	}
+	e.noteGuards(ctx, plan)
 	e.progress(ctx, "fixes verified", "changeSets", len(plan.ChangeSets), "manual", len(plan.Manual), "failed", len(plan.Failed),
 		"graphBuilds", plan.GraphBuilds, "duration", e.since(start))
 	sortChangeSets(plan.ChangeSets)
@@ -175,9 +204,55 @@ func (e *Engine) PlanFixes(ctx context.Context) (*FixPlan, error) {
 	return plan, nil
 }
 
+// noteGuards describes the guard findings of the guarded items, with the
+// advice of the analyzers that reported them. A failing advice call leaves
+// the advice empty and is recorded as a run warning.
+func (e *Engine) noteGuards(ctx context.Context, plan *FixPlan) {
+	for i := range plan.ChangeSets {
+		cs := &plan.ChangeSets[i]
+		for j := range cs.Items {
+			it := &cs.Items[j]
+			for _, f := range it.guardFindings {
+				n := GuardNote{Analyzer: f.Analyzer, Rule: f.Rule, Title: f.Title, Message: f.Message, Fingerprint: f.Fingerprint, Properties: f.Properties}
+				if p := f.PrimaryPackage(); p != nil {
+					n.Package = p.PURL
+				}
+				n.Advice = e.advise(ctx, plan.Result, cs.Project.ID, f)
+				it.Guards = append(it.Guards, n)
+			}
+		}
+	}
+}
+
+// advise asks the analyzer of a guard finding for advice.
+func (e *Engine) advise(ctx context.Context, res *sdk.ScanResult, project string, f sdk.Finding) []string {
+	adv, ok := e.enabled[f.Analyzer].(sdk.GuardAdvisor)
+	if !ok {
+		return nil
+	}
+	var out []string
+	err := guard(ctx, e.pluginTimeout(), func(ctx context.Context) error {
+		var err error
+		out, err = adv.Advise(ctx, f)
+		return err
+	})
+	if err != nil {
+		msg := fmt.Sprintf("%s: no advice for %s: %v", f.Analyzer, f.Rule, err)
+		e.log.WarnContext(ctx, msg, "plugin", f.Analyzer)
+		if res != nil {
+			res.Warnings = append(res.Warnings, sdk.Warning{Code: "guard-advice-failed", Plugin: f.Analyzer, Project: project, Message: msg})
+		}
+		return nil
+	}
+	return out
+}
+
 func sortChangeSets(cs []ChangeSet) {
 	sort.SliceStable(cs, func(i, j int) bool {
 		a, b := cs[i], cs[j]
+		if a.Guarded != b.Guarded {
+			return b.Guarded
+		}
 		if a.NotBuilt != b.NotBuilt {
 			return b.NotBuilt
 		}
@@ -595,6 +670,11 @@ type verdict struct {
 	// guard is the rule of the guard finding that rejected the change ("" when
 	// no guard did). A change rejected by a guard is never unverified.
 	guard string
+	// cleared is set with guard when the targeted findings were gone in the
+	// same scan: the change was rejected only because of the guard findings
+	// in found, so it can be published as a decision request.
+	cleared bool
+	found   []sdk.Finding
 }
 
 // verifyMemo holds verification scans by project, file contents and
@@ -672,8 +752,10 @@ func (e *Engine) verify(ctx context.Context, sc *scratch, p sdk.Project, finding
 	if why := buildFailure(res, p); why != "" {
 		return verdict{why: why}, nil
 	}
-	if found := e.guards.newFindings(res, p); len(found) > 0 {
-		return guardVerdict(found), nil
+	if found := e.guards.newFindings(res, p, sc.allowed); len(found) > 0 {
+		v := guardVerdict(found)
+		v.cleared = judge(res, findings).ok
+		return v, nil
 	}
 	return judge(res, findings), nil
 }
@@ -745,17 +827,17 @@ func (e *Engine) fixGroup(ctx context.Context, sc *scratch, g *fixGroup) ([]FixI
 	var items []FixItem
 	var manual []ManualFix
 	var failed []FailedFix
+	sc.allowed = nil
 	for _, t := range g.targets {
 		for _, ph := range phases(g, t) {
-			alt, unverified, rej, err := e.attempt(ctx, sc, g.project, ph.alternatives, ph.findings)
+			c, rej, err := e.attempt(ctx, sc, g.project, ph.alternatives, ph.findings)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			if alt != nil {
-				it := ph.item(*alt)
-				if unverified != "" {
-					it.Unverified, it.VerifyFailure = true, unverified
-				}
+			if c.alt != nil {
+				it := ph.item(*c.alt)
+				c.mark(&it)
+				sc.allow(it.guardFindings)
 				items = append(items, it)
 				break
 			}
@@ -767,20 +849,19 @@ func (e *Engine) fixGroup(ctx context.Context, sc *scratch, g *fixGroup) ([]FixI
 
 // attempt applies the first alternative that clears every finding and keeps
 // the project building, and returns it. Without one, it returns the last
-// manual change or verification failure; with fix.unverified.publish, the
-// first alternative (in the order of preference) that kept the project
-// building is applied again and returned with why it is unverified.
+// manual change or verification failure; when the fallback of the
+// alternatives is published (fix.unverified.publish, fix.guarded.publish),
+// it is applied again and returned marked.
 func (e *Engine) attempt(ctx context.Context, sc *scratch, p sdk.Project, alternatives []sdk.Remediation,
-	findings []sdk.Finding) (*sdk.Remediation, string, rejection, error) {
+	findings []sdk.Finding) (choice, rejection, error) {
 	var last rejection
-	var candidate *sdk.Remediation
-	var candidateWhy string
+	var fb fallback
 	for _, alt := range alternatives {
 		start := e.clock.Now()
 		e.progress(ctx, "verifying change", "project", p.ID, "change", alt.Description)
 		v, m, err := e.try(ctx, sc, p, alt, findings)
 		if err != nil {
-			return nil, "", rejection{}, err
+			return choice{}, rejection{}, err
 		}
 		if m != nil {
 			last.manual = m
@@ -788,30 +869,92 @@ func (e *Engine) attempt(ctx context.Context, sc *scratch, p sdk.Project, altern
 		}
 		if !v.ok {
 			last.why, last.guard = v.why, v.guard
-			if v.remaining && candidate == nil {
-				a := alt
-				candidate, candidateWhy = &a, v.why
-			}
+			fb.keep(alt, v)
 			e.log.WarnContext(ctx, "change rejected", "project", p.ID, "change", alt.Description, "reason", v.why, "duration", e.since(start))
 			continue
 		}
 		e.progress(ctx, "change verified", "project", p.ID, "change", alt.Description, "duration", e.since(start))
-		return &alt, "", rejection{}, nil
+		a := alt
+		return choice{alt: &a}, rejection{}, nil
 	}
-	if candidate == nil || !e.cfg.Fix.Unverified.Publish {
-		return nil, "", last, nil
+	c := e.choose(fb)
+	if c.alt == nil {
+		last.decidable = fb.guarded != nil
+		return choice{}, last, nil
 	}
-	// Apply the candidate again (without verifying it) to publish it.
-	edits, m := e.realize(ctx, sc, p, *candidate)
+	// Apply the fallback again (without verifying it) to publish it.
+	edits, m := e.realize(ctx, sc, p, *c.alt)
 	if m != nil {
-		return nil, "", rejection{manual: m, why: last.why, guard: last.guard}, nil
+		return choice{}, rejection{manual: m, why: last.why, guard: last.guard}, nil
 	}
 	if prev, err := sc.apply(edits); err != nil {
 		sc.rollback(prev)
-		return nil, "", rejection{why: last.why, guard: last.guard}, nil
+		return choice{}, rejection{why: last.why, guard: last.guard}, nil
 	}
-	e.log.WarnContext(ctx, "publishing unverified change", "project", p.ID, "change", candidate.Description, "reason", candidateWhy)
-	return candidate, candidateWhy, rejection{}, nil
+	c.log(ctx, e, p)
+	return c, rejection{}, nil
+}
+
+// fallback holds what a target may publish when none of its alternatives
+// passes: the first alternative (in the order of preference) that kept the
+// project building but left targeted findings reported, and the first one
+// that cleared them but was rejected only because of new guard findings.
+type fallback struct {
+	unverified    *sdk.Remediation
+	unverifiedWhy string
+	guarded       *sdk.Remediation
+	guards        []sdk.Finding
+}
+
+// keep records a rejected alternative as a fallback if it qualifies.
+func (f *fallback) keep(alt sdk.Remediation, v verdict) {
+	if v.remaining && f.unverified == nil {
+		a := alt
+		f.unverified, f.unverifiedWhy = &a, v.why
+	}
+	if v.guard != "" && v.cleared && f.guarded == nil {
+		a := alt
+		f.guarded, f.guards = &a, v.found
+	}
+}
+
+// choice is the alternative published for a target: a verified one, or a
+// fallback marked unverified or guarded.
+type choice struct {
+	alt        *sdk.Remediation
+	unverified string
+	guards     []sdk.Finding
+}
+
+// choose picks the fallback to publish: an unverified change first (it
+// does not knowingly bring a conflict), then a guarded one.
+func (e *Engine) choose(f fallback) choice {
+	switch {
+	case f.unverified != nil && e.cfg.Fix.Unverified.Publish:
+		return choice{alt: f.unverified, unverified: f.unverifiedWhy}
+	case f.guarded != nil && e.cfg.Fix.Guarded.Publish:
+		return choice{alt: f.guarded, guards: f.guards}
+	}
+	return choice{}
+}
+
+// mark flags an item made from the choice.
+func (c choice) mark(it *FixItem) {
+	if c.unverified != "" {
+		it.Unverified, it.VerifyFailure = true, c.unverified
+	}
+	if len(c.guards) > 0 {
+		it.Guarded, it.guardFindings = true, c.guards
+	}
+}
+
+func (c choice) log(ctx context.Context, e *Engine, p sdk.Project) {
+	switch {
+	case c.unverified != "":
+		e.log.WarnContext(ctx, "publishing unverified change", "project", p.ID, "change", c.alt.Description, "reason", c.unverified)
+	case len(c.guards) > 0:
+		e.log.WarnContext(ctx, "publishing change for a decision", "project", p.ID, "change", c.alt.Description, "reason", guardVerdict(c.guards).why)
+	}
 }
 
 // rejection is why no alternative of a target passed: the last manual
@@ -821,6 +964,8 @@ type rejection struct {
 	manual *sdk.ManualChange
 	why    string
 	guard  string
+	// decidable is set when an alternative was rejected only by guards.
+	decidable bool
 }
 
 // try applies one alternative and verifies the result. A rejected change is
@@ -859,7 +1004,8 @@ func report(manual []ManualFix, failed []FailedFix, project, group string, first
 	case rej.why != "" && rej.guard == "":
 		failed = append(failed, FailedFix{Project: project, Group: group, Rule: first.Rule, Reason: "verification-failed: " + rej.why})
 	case m != nil:
-		mf := ManualFix{Project: project, Group: group, Rule: first.Rule, Reason: m.Reason, Suggestion: m.Suggestion}
+		mf := ManualFix{Project: project, Group: group, Rule: first.Rule, Reason: m.Reason, Suggestion: m.Suggestion,
+			Decidable: rej.decidable && rej.guard != ""}
 		if p := first.PrimaryPackage(); p != nil {
 			mf.Package = p.PURL
 		}
@@ -946,18 +1092,27 @@ func (e *Engine) describe(cs *ChangeSet) {
 		}
 		cs.Labels = append(cs.Labels, un...)
 	}
+	for _, it := range cs.Items {
+		cs.Guarded = cs.Guarded || it.Guarded
+	}
+	if cs.Guarded {
+		cs.Labels = append(cs.Labels, e.cfg.Fix.GuardedLabels()...)
+	}
 	// Markers are added after the text is cut to length, so they survive.
 	text, custom := e.customTitle(cs)
+	// A decision request gets one marker: a human decides on it anyway.
+	marker := ""
+	switch {
+	case cs.Guarded:
+		marker = "[needs decision] "
+	case cs.Unverified:
+		marker = "[unverified] "
+	}
 	var prefix, suffix string
 	if custom {
-		if cs.Unverified {
-			prefix = "[unverified] "
-		}
+		prefix = marker
 	} else {
-		prefix = "Deepward: "
-		if cs.Unverified {
-			prefix += "[unverified] "
-		}
+		prefix = "Deepward: " + marker
 		text = e.titleText(cs)
 		if cs.Project.Dir != "." && cs.Project.Dir != "" {
 			text += " in " + cs.Project.Dir

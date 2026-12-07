@@ -37,8 +37,19 @@ type ChangeRequest struct {
 	SourceBranch string   `json:"sourceBranch"`
 	TargetBranch string   `json:"targetBranch"`
 	Labels       []string `json:"labels,omitempty"`
-	State        string   `json:"state"` // "open" or "closed"
+	// State is "open", "closed" (closed without merging) or "merged".
+	State string `json:"state"`
+	// Draft is true when the request is a draft (GitHub draft pull request,
+	// GitLab draft merge request).
+	Draft bool `json:"draft,omitempty"`
 }
+
+// Change request states.
+const (
+	ChangeRequestOpen   = "open"
+	ChangeRequestClosed = "closed"
+	ChangeRequestMerged = "merged"
+)
 
 // ChangeRequestSpec is the desired content of an MR/PR.
 type ChangeRequestSpec struct {
@@ -47,6 +58,11 @@ type ChangeRequestSpec struct {
 	SourceBranch string
 	TargetBranch string
 	Labels       []string
+	// Draft asks for a draft request. CreateChangeRequest and
+	// UpdateChangeRequest switch the request to the asked state when the
+	// repository supports drafts; the returned ChangeRequest.Draft reports
+	// the actual state. Platforms without drafts ignore it.
+	Draft bool
 }
 
 // FileChange is the full new content of one file.
@@ -91,4 +107,25 @@ type PlatformClient interface {
 	UpdateChangeRequest(ctx context.Context, id string, spec ChangeRequestSpec) (ChangeRequest, error)
 	CloseChangeRequest(ctx context.Context, id string) error
 	Comment(ctx context.Context, id, body string) error
+}
+
+// DraftError is returned with a valid ChangeRequest when the request was
+// created or updated but its draft state could not be switched (for example
+// a GraphQL call that failed). Callers may treat it as a warning; the
+// returned ChangeRequest.Draft is the actual state.
+type DraftError struct{ Err error }
+
+func (e *DraftError) Error() string { return "the draft state was not switched: " + e.Err.Error() }
+
+// Unwrap returns the underlying error.
+func (e *DraftError) Unwrap() error { return e.Err }
+
+// ClosedChangeRequestFinder is an optional PlatformClient capability: it
+// finds the most recently closed or merged request of a source branch.
+// Without it, requests closed by a human cannot be told apart from requests
+// never opened.
+type ClosedChangeRequestFinder interface {
+	// LastClosedChangeRequest returns the most recently closed or merged
+	// request whose source branch is branch; ok is false if there is none.
+	LastClosedChangeRequest(ctx context.Context, branch string) (cr ChangeRequest, ok bool, err error)
 }
