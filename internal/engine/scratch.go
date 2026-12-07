@@ -31,6 +31,19 @@ type scratch struct {
 	// cache holds verification scans by project, file contents and
 	// analyzers; the copies of one fix run share it.
 	cache *verifyMemo
+	// allowed holds the fingerprints of the guard findings brought by the
+	// guarded changes applied in the copy (see fixGuards.newFindings).
+	allowed map[string]bool
+}
+
+// allow adds guard findings that an applied guarded change brings.
+func (sc *scratch) allow(found []sdk.Finding) {
+	for _, f := range found {
+		if sc.allowed == nil {
+			sc.allowed = map[string]bool{}
+		}
+		sc.allowed[f.Fingerprint] = true
+	}
 }
 
 // fileState is a file's content before a change, for rollback.

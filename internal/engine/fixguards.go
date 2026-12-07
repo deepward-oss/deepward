@@ -67,14 +67,17 @@ func (g *fixGuards) analyzers(findings []sdk.Finding) []string {
 }
 
 // newFindings returns the guard findings of a project in a verification
-// scan that are not suppressed and were not in the scan before the fix.
-func (g *fixGuards) newFindings(scan *sdk.ScanResult, p sdk.Project) []sdk.Finding {
+// scan that are not suppressed, were not in the scan before the fix and are
+// not allowed: allowed holds the fingerprints of guard findings that
+// changes accepted for decision requests bring, which stay applied while
+// other changes are verified.
+func (g *fixGuards) newFindings(scan *sdk.ScanResult, p sdk.Project, allowed map[string]bool) []sdk.Finding {
 	if g == nil {
 		return nil
 	}
 	var out []sdk.Finding
 	for _, f := range scan.Findings {
-		if f.Project != p.ID || f.Suppression != nil || !contains(g.ids, f.Analyzer) || g.baseline[p.ID][f.Fingerprint] {
+		if f.Project != p.ID || f.Suppression != nil || !contains(g.ids, f.Analyzer) || g.baseline[p.ID][f.Fingerprint] || allowed[f.Fingerprint] {
 			continue
 		}
 		out = append(out, f)
@@ -93,7 +96,7 @@ func guardVerdict(found []sdk.Finding) verdict {
 	if len(found) > 1 {
 		why += fmt.Sprintf(" (and %d more)", len(found)-1)
 	}
-	return verdict{why: why, guard: f.Rule}
+	return verdict{why: why, guard: f.Rule, found: found}
 }
 
 // packageKeys returns the version-less, lower-case package URLs of a

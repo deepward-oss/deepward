@@ -52,6 +52,14 @@ type Analyzer interface {
 	Analyze(ctx context.Context, req AnalyzeRequest) ([]Finding, error)
 }
 
+// GuardAdvisor is an optional Analyzer capability: it explains how a human
+// can resolve one of the analyzer's findings, for example when the finding
+// rejected a fix as a verification guard. Each advice item is short
+// Markdown. Advise must not read the network.
+type GuardAdvisor interface {
+	Advise(ctx context.Context, f Finding) ([]string, error)
+}
+
 // AnalyzeRequest is one analyzer invocation. Project and Facts are nil for
 // workspace-scoped analyzers.
 type AnalyzeRequest struct {

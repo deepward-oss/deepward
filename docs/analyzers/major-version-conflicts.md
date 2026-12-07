@@ -70,6 +70,23 @@ severity keeps `failOn: medium` and higher unchanged.
 conflict is rejected, and the next alternative is tried (see `fix.guards` in
 [configuration.md](../configuration.md)).
 
+## Decision requests
+
+When every fix of a vulnerability is rejected because of a new conflict,
+the target is listed as `manual`. With `fix.guarded.publish: true`, Deepward
+publishes it instead as a draft decision request that carries the rejected
+change (see [publishing.md](../publishing.md#decision-requests)). The
+request quotes the conflict and gives this analyzer's advice:
+
+- upgrade the parent library to a release that asks for the resolved line
+  of the package (for example `jackson-dataformat-yaml` to a release that
+  asks for `snakeyaml` 2.x), then run `deepward fix` again;
+- if the parent works with the new major, add the ignore rule shown in the
+  request to `deepward.yaml` and merge the request.
+
+The advice is built from the finding alone; the analyzer does not look up
+parent releases for it.
+
 ## Allowing a conflict
 
 Many libraries work with several majors even though their POM names one.

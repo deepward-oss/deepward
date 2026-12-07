@@ -7,6 +7,26 @@ All notable changes to Deepward are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Decision requests (`fix.guarded.publish`, off by default): a target whose
+  every fix a verification guard rejected is published as a draft merge or
+  pull request marked `[needs decision]`, with the guard findings and the
+  ways to resolve them. It turns into a regular request when the conflict
+  goes away, and closing it without merging dismisses it until the conflict
+  changes. `fix.guarded.labels` and `fix.guarded.limit` (default 3, apart
+  from `fix.limit`) configure it.
+  See [docs/publishing.md](docs/publishing.md#decision-requests).
+- `major-version-conflicts` advises how to resolve a conflict: upgrade the
+  parent library, or allow the conflict with an ignore rule.
+- The dry-run and publish summaries count decision requests and list
+  dismissed ones, and suggest `fix.guarded.publish` for targets a guard
+  blocked.
+- `pkg/sdk`: `ChangeRequestSpec.Draft`, `ChangeRequest.Draft`, the `merged`
+  state, `DraftError`, and the optional `ClosedChangeRequestFinder` platform
+  and `GuardAdvisor` analyzer interfaces; all additive. The GitHub and GitLab
+  plugins implement drafts, the merged state and the closed lookup.
+
 ### Fixed
 
 - GitHub releases carry their CHANGELOG.md section as release notes

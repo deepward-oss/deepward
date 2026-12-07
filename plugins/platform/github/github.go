@@ -83,13 +83,25 @@ func (p *Platform) Connect(_ context.Context, cfg sdk.PlatformConfig) (sdk.Platf
 	if client == nil {
 		client = &http.Client{Timeout: 60 * time.Second}
 	}
-	return &Client{api: strings.TrimSuffix(api, "/"), repo: "/repos/" + owner + "/" + repo, token: cfg.Token, http: client}, nil
+	return &Client{api: strings.TrimSuffix(api, "/"), repo: "/repos/" + owner + "/" + repo, owner: owner, token: cfg.Token, http: client}, nil
 }
 
 // Client talks to one repository.
 type Client struct {
-	api, repo, token string
-	http             *http.Client
+	api, repo, owner, token string
+	http                    *http.Client
+}
+
+var _ sdk.ClosedChangeRequestFinder = (*Client)(nil)
+
+// graphQLURL derives the GraphQL endpoint from the REST API base:
+// https://api.github.com/graphql, or https://<host>/api/graphql on
+// Enterprise Server (whose REST base is https://<host>/api/v3).
+func graphQLURL(api string) string {
+	if base, ok := strings.CutSuffix(api, "/api/v3"); ok {
+		return base + "/api/graphql"
+	}
+	return api + "/graphql"
 }
 
 type apiError struct {
@@ -185,12 +197,15 @@ func escapePath(p string) string {
 }
 
 type pull struct {
-	Number  int    `json:"number"`
-	HTMLURL string `json:"html_url"`
-	Title   string `json:"title"`
-	Body    string `json:"body"`
-	State   string `json:"state"`
-	Head    struct {
+	Number   int     `json:"number"`
+	NodeID   string  `json:"node_id"`
+	HTMLURL  string  `json:"html_url"`
+	Title    string  `json:"title"`
+	Body     string  `json:"body"`
+	State    string  `json:"state"`
+	Draft    bool    `json:"draft"`
+	MergedAt *string `json:"merged_at"`
+	Head     struct {
 		Ref string `json:"ref"`
 	} `json:"head"`
 	Base struct {
@@ -202,9 +217,13 @@ type pull struct {
 }
 
 func (p pull) toSDK() sdk.ChangeRequest {
-	cr := sdk.ChangeRequest{ID: strconv.Itoa(p.Number), URL: p.HTMLURL, Title: p.Title, Body: p.Body, SourceBranch: p.Head.Ref, TargetBranch: p.Base.Ref, State: "open"}
-	if p.State == "closed" {
-		cr.State = "closed"
+	cr := sdk.ChangeRequest{ID: strconv.Itoa(p.Number), URL: p.HTMLURL, Title: p.Title, Body: p.Body, SourceBranch: p.Head.Ref, TargetBranch: p.Base.Ref,
+		State: sdk.ChangeRequestOpen, Draft: p.Draft}
+	switch {
+	case p.MergedAt != nil && *p.MergedAt != "":
+		cr.State = sdk.ChangeRequestMerged
+	case p.State == "closed":
+		cr.State = sdk.ChangeRequestClosed
 	}
 	for _, l := range p.Labels {
 		cr.Labels = append(cr.Labels, l.Name)
@@ -335,11 +354,20 @@ func (c *Client) Commit(ctx context.Context, req sdk.CommitRequest) (string, err
 	return commit.SHA, nil
 }
 
-// CreateChangeRequest implements sdk.PlatformClient.
+// CreateChangeRequest implements sdk.PlatformClient. A draft asked for in a
+// repository without draft pull requests is created as a regular one.
 func (c *Client) CreateChangeRequest(ctx context.Context, spec sdk.ChangeRequestSpec) (sdk.ChangeRequest, error) {
 	var p pull
-	if _, err := c.do(ctx, http.MethodPost, c.repo+"/pulls", "", map[string]any{"title": spec.Title, "head": spec.SourceBranch,
-		"base": spec.TargetBranch, "body": spec.Body}, &p); err != nil {
+	body := map[string]any{"title": spec.Title, "head": spec.SourceBranch, "base": spec.TargetBranch, "body": spec.Body}
+	if spec.Draft {
+		body["draft"] = true
+	}
+	_, err := c.do(ctx, http.MethodPost, c.repo+"/pulls", "", body, &p)
+	if spec.Draft && draftsUnsupported(err) {
+		delete(body, "draft")
+		_, err = c.do(ctx, http.MethodPost, c.repo+"/pulls", "", body, &p)
+	}
+	if err != nil {
 		return sdk.ChangeRequest{}, err
 	}
 	cr := p.toSDK()
@@ -352,7 +380,16 @@ func (c *Client) CreateChangeRequest(ctx context.Context, spec sdk.ChangeRequest
 	return cr, nil
 }
 
-// UpdateChangeRequest implements sdk.PlatformClient.
+// draftsUnsupported reports GitHub's refusal of a draft pull request in a
+// repository whose plan has no drafts.
+func draftsUnsupported(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(ae.body), "draft")
+}
+
+// UpdateChangeRequest implements sdk.PlatformClient. The REST API cannot
+// switch the draft state, so a switch goes through GraphQL; when that fails
+// the request is returned with its actual state and an *sdk.DraftError.
 func (c *Client) UpdateChangeRequest(ctx context.Context, id string, spec sdk.ChangeRequestSpec) (sdk.ChangeRequest, error) {
 	var p pull
 	if _, err := c.do(ctx, http.MethodPatch, c.repo+"/pulls/"+id, "", map[string]any{"title": spec.Title, "body": spec.Body}, &p); err != nil {
@@ -365,7 +402,51 @@ func (c *Client) UpdateChangeRequest(ctx context.Context, id string, spec sdk.Ch
 		}
 		cr.Labels = spec.Labels
 	}
+	if p.Draft != spec.Draft {
+		if err := c.switchDraft(ctx, p.NodeID, spec.Draft); err != nil {
+			return cr, &sdk.DraftError{Err: err}
+		}
+		cr.Draft = spec.Draft
+	}
 	return cr, nil
+}
+
+// switchDraft marks a pull request ready for review or converts it to a
+// draft through the GraphQL API.
+func (c *Client) switchDraft(ctx context.Context, nodeID string, draft bool) error {
+	if nodeID == "" {
+		return errors.New("github: the pull request has no node ID")
+	}
+	mutation := "markPullRequestReadyForReview"
+	if draft {
+		mutation = "convertPullRequestToDraft"
+	}
+	query := "mutation($id: ID!) { " + mutation + "(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
+	var out struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if _, err := c.do(ctx, http.MethodPost, graphQLURL(c.api), "", map[string]any{"query": query, "variables": map[string]any{"id": nodeID}}, &out); err != nil {
+		return err
+	}
+	if len(out.Errors) > 0 {
+		return fmt.Errorf("github: %s: %s", mutation, out.Errors[0].Message)
+	}
+	return nil
+}
+
+// LastClosedChangeRequest implements sdk.ClosedChangeRequestFinder.
+func (c *Client) LastClosedChangeRequest(ctx context.Context, branch string) (sdk.ChangeRequest, bool, error) {
+	var pulls []pull
+	q := url.Values{"state": {"closed"}, "head": {c.owner + ":" + branch}, "sort": {"updated"}, "direction": {"desc"}, "per_page": {"1"}}
+	if _, err := c.do(ctx, http.MethodGet, c.repo+"/pulls?"+q.Encode(), "", nil, &pulls); err != nil {
+		return sdk.ChangeRequest{}, false, err
+	}
+	if len(pulls) == 0 {
+		return sdk.ChangeRequest{}, false, nil
+	}
+	return pulls[0].toSDK(), true, nil
 }
 
 // CloseChangeRequest implements sdk.PlatformClient.

@@ -14,10 +14,10 @@ built-in ones, is a plugin.
 | Kind | Contract | Orchestrated by | Built-in examples |
 |------|----------|-----------------|-------------------|
 | `ecosystem` | `sdk.Ecosystem` (+ optional `FactProducer`, `RemediationRealizer`, `AddonProvider`, `ToolDefiner`, `deps.VersionRegistry`, `deps.DependencyLister`) | engine | `maven`, `sbt`, `nuget`, `npm`, `go`, `cargo` |
-| `analyzer` | `sdk.Analyzer` | engine | `dependency-vulnerabilities`, `outdated-dependencies`, [`major-version-conflicts`](analyzers/major-version-conflicts.md), `sarif-import` |
+| `analyzer` | `sdk.Analyzer` (+ optional `GuardAdvisor`) | engine | `dependency-vulnerabilities`, `outdated-dependencies`, [`major-version-conflicts`](analyzers/major-version-conflicts.md), `sarif-import` |
 | `fact-producer` | `sdk.FactProducer` | engine | `sbom-import` |
 | `reporter` | `sdk.Reporter` | engine | `html`, `json`, `sarif` |
-| `platform` | `sdk.Platform` | engine (fix pipeline) | `gitlab`, `github` |
+| `platform` | `sdk.Platform` (+ optional `ClosedChangeRequestFinder` on its client) | engine (fix pipeline) | `gitlab`, `github` |
 | `tool-resolver` | `sdk.ToolResolver` | toolchain | `config-path`, `wrapper`, `path`, `container`, `download` |
 | `output-format` | `sdk.OutputFormat` | integrations | `sarif`, `cyclonedx` |
 | `advisory-source` | `deps.AdvisorySource` | the `dependency-vulnerabilities` analyzer | `osv`, `osv-offline`, `ghsa` |
@@ -121,6 +121,45 @@ pipeline verifies changes of different change requests in one graph rebuild
 only when their `Affects` do not overlap. A remediation with an empty
 `Affects` (text edits, analyzers that do not know the graph) is verified on
 its own, which is always correct but slower.
+
+### Advice for guard findings
+
+An analyzer used as a verification guard (`fix.guards`) can implement
+`sdk.GuardAdvisor`:
+
+```go
+Advise(ctx context.Context, f sdk.Finding) ([]string, error)
+```
+
+It returns short Markdown items that tell a human how to resolve the
+finding. When a guard finding rejected every alternative of a fix and
+`fix.guarded.publish` is on, the fix pipeline quotes the finding in a
+decision request and lists this advice under it (see
+[publishing.md](publishing.md)). Without the interface, or when the call
+fails, the request suggests an ignore rule for the finding instead. The call
+runs under the plugin's timeout and panic isolation, and must not read the
+network.
+
+## Hosting platforms
+
+A platform plugin implements `sdk.Platform`, whose `Connect` returns an
+`sdk.PlatformClient` for one repository. Besides branches, commits and
+change requests, the client handles two optional features used by decision
+requests:
+
+- **Drafts.** `ChangeRequestSpec.Draft` asks `CreateChangeRequest` and
+  `UpdateChangeRequest` for a draft request, or to switch a draft to ready.
+  The returned `ChangeRequest.Draft` must report the real state. A
+  platform or repository without drafts ignores the field and returns
+  `Draft: false`; the fix pipeline then relies on the request's title marker
+  and labels.
+- **State.** `ChangeRequest.State` is `open`, `closed` (closed without
+  merging) or `merged`.
+- **Closed lookup.** A client that also implements
+  `sdk.ClosedChangeRequestFinder` returns the most recently closed or merged
+  request of a source branch. The fix pipeline uses it to leave alone
+  decision requests a human closed. Without it, those requests are opened
+  again on the next run, and the run warns once.
 
 ## Running external tools
 

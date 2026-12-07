@@ -117,6 +117,9 @@ type FixConfig struct {
 	// Unverified decides what happens to changes whose verification found
 	// the targeted findings still reported.
 	Unverified UnverifiedConfig `yaml:"unverified"`
+	// Guarded decides what happens to targets whose alternatives were all
+	// rejected by guards.
+	Guarded GuardedConfig `yaml:"guarded"`
 	// Guards lists analyzers whose findings reject a change during
 	// verification when the scan before the fix did not have them (default:
 	// [major-version-conflicts]; [] turns guards off).
@@ -146,6 +149,43 @@ type UnverifiedConfig struct {
 
 // DefaultUnverifiedLabels are the labels of unverified change requests.
 var DefaultUnverifiedLabels = []string{"deepward-unverified"}
+
+// GuardedConfig is fix.guarded.
+type GuardedConfig struct {
+	// Publish opens draft decision requests for targets whose alternatives
+	// were all rejected by guards, with the first alternative that built and
+	// cleared the targeted findings (default false: they are listed as
+	// manual).
+	Publish bool `yaml:"publish"`
+	// Labels are added to decision requests (default:
+	// [deepward-needs-decision]).
+	Labels []string `yaml:"labels"`
+	// Limit is the number of open decision requests (default 3), counted
+	// apart from fix.limit.
+	Limit *int `yaml:"limit"`
+}
+
+// DefaultGuardedLabels are the labels of decision requests.
+var DefaultGuardedLabels = []string{"deepward-needs-decision"}
+
+// DefaultGuardedLimit is the default number of open decision requests.
+const DefaultGuardedLimit = 3
+
+// GuardedLabels returns fix.guarded.labels with its default applied.
+func (c FixConfig) GuardedLabels() []string {
+	if len(c.Guarded.Labels) == 0 {
+		return append([]string(nil), DefaultGuardedLabels...)
+	}
+	return append([]string(nil), c.Guarded.Labels...)
+}
+
+// GuardedLimit returns fix.guarded.limit with its default applied.
+func (c FixConfig) GuardedLimit() int {
+	if c.Guarded.Limit == nil {
+		return DefaultGuardedLimit
+	}
+	return *c.Guarded.Limit
+}
 
 // Values of fix.transitive.
 const (
@@ -247,6 +287,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Fix.Limit != nil && *c.Fix.Limit < 0 {
 		errs = append(errs, errors.New("fix.limit must be >= 0"))
+	}
+	if c.Fix.Guarded.Limit != nil && *c.Fix.Guarded.Limit < 0 {
+		errs = append(errs, errors.New("fix.guarded.limit must be >= 0"))
 	}
 	for i, g := range c.Fix.Groups {
 		if g.Name == "" || len(g.Match) == 0 {

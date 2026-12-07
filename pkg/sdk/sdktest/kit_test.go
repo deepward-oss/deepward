@@ -182,6 +182,69 @@ func TestFakePlatformConforms(t *testing.T) {
 	}
 }
 
+func TestFakeAnalyzerAdvice(t *testing.T) {
+	var adv sdk.GuardAdvisor = &FakeAnalyzer{ID: "a"}
+	if got, err := adv.Advise(context.Background(), sdk.Finding{}); got != nil || err != nil {
+		t.Error("no advice by default")
+	}
+	adv = &FakeAnalyzer{ID: "a", AdviceFunc: func(_ context.Context, f sdk.Finding) ([]string, error) { return []string{"fix " + f.Rule}, nil }}
+	if got, _ := adv.Advise(context.Background(), sdk.Finding{Rule: "r"}); len(got) != 1 || got[0] != "fix r" {
+		t.Errorf("advice: %v", got)
+	}
+}
+
+func TestFakeRepoDraftsAndClosedLookup(t *testing.T) {
+	ctx := context.Background()
+	p := &FakePlatform{ID: "fake-platform"}
+	c, err := p.Connect(ctx, sdk.PlatformConfig{Token: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finder, ok := c.(sdk.ClosedChangeRequestFinder)
+	if !ok {
+		t.Fatal("finder expected")
+	}
+	if _, found, _ := finder.LastClosedChangeRequest(ctx, "b"); found {
+		t.Error("nothing closed yet")
+	}
+	cr, _ := c.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "t", SourceBranch: "b", Draft: true})
+	if !cr.Draft {
+		t.Error("draft expected")
+	}
+	cr, _ = c.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "t"})
+	if cr.Draft {
+		t.Error("ready expected")
+	}
+	_ = c.CloseChangeRequest(ctx, cr.ID)
+	if got, found, _ := finder.LastClosedChangeRequest(ctx, "b"); !found || got.ID != cr.ID || got.State != sdk.ChangeRequestClosed {
+		t.Errorf("closed lookup: %+v %v", got, found)
+	}
+	if err := p.Repo.ReopenChangeRequest(cr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := finder.LastClosedChangeRequest(ctx, "b"); found {
+		t.Error("reopened request is not closed")
+	}
+	if err := p.Repo.MergeChangeRequest(cr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := finder.LastClosedChangeRequest(ctx, "b"); got.State != sdk.ChangeRequestMerged {
+		t.Errorf("merged: %+v", got)
+	}
+	if p.Repo.MergeChangeRequest("nope") == nil || p.Repo.ReopenChangeRequest("nope") == nil {
+		t.Error("missing request")
+	}
+	p.Repo.NoDrafts = true
+	if cr, _ := c.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{SourceBranch: "c", Draft: true}); cr.Draft {
+		t.Error("no drafts")
+	}
+	hidden := &FakePlatform{ID: "fake-platform", NoClosedLookup: true}
+	hc, _ := hidden.Connect(ctx, sdk.PlatformConfig{Token: "t"})
+	if _, ok := hc.(sdk.ClosedChangeRequestFinder); ok {
+		t.Error("finder hidden")
+	}
+}
+
 // TestKitDetectsViolations runs the kit against broken plugins using a
 // recording testing.T substitute.
 func TestKitDetectsViolations(t *testing.T) {
