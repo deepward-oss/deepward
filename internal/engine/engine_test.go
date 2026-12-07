@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -578,5 +579,18 @@ func TestFactWaitersAndCancellation(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if v, err := pf.Fact(context.Background(), "dependency-graph"); err != nil || v == nil {
 		t.Errorf("after release: %v %v", v, err)
+	}
+}
+
+func TestGuardedLogsPanicStack(t *testing.T) {
+	e := mustEngine(t, "", eco())
+	var buf bytes.Buffer
+	e.log = slog.New(slog.NewTextHandler(&buf, nil))
+	err := e.guarded(context.Background(), func(context.Context) error { panic("kaboom") })
+	if err == nil || !strings.Contains(err.Error(), "plugin panicked: kaboom") {
+		t.Fatalf("err: %v", err)
+	}
+	if out := buf.String(); !strings.Contains(out, `msg="plugin panicked"`) || !strings.Contains(out, "panic=kaboom") || !strings.Contains(out, "TestGuardedLogsPanicStack") {
+		t.Errorf("log: %s", out)
 	}
 }

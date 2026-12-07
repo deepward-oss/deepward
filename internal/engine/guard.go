@@ -46,3 +46,15 @@ func guard(ctx context.Context, timeout time.Duration, fn func(ctx context.Conte
 		return ctx.Err()
 	}
 }
+
+// guarded runs fn under guard with the plugin timeout and logs the stack of
+// a recovered panic: the error that reaches the report carries only the
+// panic value, which rarely says where the plugin failed.
+func (e *Engine) guarded(ctx context.Context, fn func(ctx context.Context) error) error {
+	err := guard(ctx, e.pluginTimeout(), fn)
+	var pe *PanicError
+	if errors.As(err, &pe) {
+		e.log.ErrorContext(ctx, "plugin panicked", "panic", fmt.Sprint(pe.Value), "stack", pe.Stack)
+	}
+	return err
+}

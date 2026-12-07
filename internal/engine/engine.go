@@ -127,7 +127,7 @@ func New(ctx context.Context, opts Options) (*Engine, error) {
 		if !ok {
 			continue
 		}
-		err := guard(ctx, e.pluginTimeout(), func(ctx context.Context) error { return init.Init(ctx, e.host(id)) })
+		err := e.guarded(ctx, func(ctx context.Context) error { return init.Init(ctx, e.host(id)) })
 		if err != nil {
 			return nil, fmt.Errorf("plugin %s: init: %w", id, err)
 		}
@@ -237,7 +237,7 @@ func (e *Engine) Render(ctx context.Context, res *sdk.ScanResult, format string,
 	if !ok {
 		return fmt.Errorf("no enabled reporter for format %q", format)
 	}
-	return guard(ctx, e.pluginTimeout(), func(ctx context.Context) error { return r.Render(ctx, res, w) })
+	return e.guarded(ctx, func(ctx context.Context) error { return r.Render(ctx, res, w) })
 }
 
 func (e *Engine) host(id string) *host { return &host{e: e, id: id} }

@@ -231,7 +231,7 @@ func (e *Engine) advise(ctx context.Context, res *sdk.ScanResult, project string
 		return nil
 	}
 	var out []string
-	err := guard(ctx, e.pluginTimeout(), func(ctx context.Context) error {
+	err := e.guarded(ctx, func(ctx context.Context) error {
 		var err error
 		out, err = adv.Advise(ctx, f)
 		return err
@@ -641,7 +641,7 @@ func (e *Engine) realize(ctx context.Context, sc *scratch, p sdk.Project, r sdk.
 		return nil, &sdk.ManualChange{Change: *r.Package, Reason: fmt.Sprintf("ecosystem %s cannot edit manifests", p.Ecosystem)}
 	}
 	var out sdk.RealizeResult
-	err := guard(ctx, e.pluginTimeout(), func(ctx context.Context) error {
+	err := e.guarded(ctx, func(ctx context.Context) error {
 		var err error
 		out, err = rz.Realize(ctx, sdk.RealizeRequest{Project: p, Workspace: sc.ws, Changes: []sdk.PackageChange{*r.Package}})
 		return err

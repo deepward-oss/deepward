@@ -72,6 +72,9 @@ func TestDetectMonorepoAndExcludes(t *testing.T) {
 		"broken/pom.xml":              {Data: []byte("<project>")},
 		"self/pom.xml":                {Data: []byte("<project><modules><module>.</module></modules></project>")},
 		"backend/build.sbt":           {Data: []byte("")},
+		"archetypes/java/src/main/resources/archetype-resources/pom.xml": {Data: []byte("## template\n<project/>")},
+		"dsl/jbang/src/test/resources/golden/pomproject/pom.xml":         {Data: []byte("<project/>")},
+		"tooling/plugin/src/it/simple/pom.xml":                           {Data: []byte("<project/>")},
 	}, Exclude: []string{"examples/"}}
 	projects, err := New().Detect(context.Background(), ws)
 	if err != nil {
@@ -81,7 +84,7 @@ func TestDetectMonorepoAndExcludes(t *testing.T) {
 	for _, p := range projects {
 		ids = append(ids, p.ID)
 	}
-	if strings.Join(ids, ",") != "maven:broken,maven:self,maven:services/api" {
+	if strings.Join(ids, ",") != "maven:broken,maven:self,maven:services/api,maven:tooling/plugin/src/it/simple" {
 		t.Errorf("projects: %v", ids)
 	}
 	if strings.Join(projects[2].Manifests, ",") != "services/api/pom.xml,services/api/impl/pom.xml" {

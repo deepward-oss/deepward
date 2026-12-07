@@ -131,7 +131,10 @@ func ParsePOM(data []byte) (*POM, error) {
 		case xml.CharData:
 			raw := data[before:int(dec.InputOffset())]
 			text := strings.TrimSpace(string(t))
-			if text == "" {
+			if text == "" || len(stack) == 0 {
+				// Text outside the root element (such as the "##"
+				// comments of a Velocity archetype template) is not
+				// part of the POM.
 				continue
 			}
 			lead := len(raw) - len(bytes.TrimLeft(raw, " \t\r\n"))

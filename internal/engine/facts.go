@@ -96,7 +96,7 @@ func (pf *projectFacts) produce(ctx context.Context, name string) (any, string, 
 	pf.e.progress(ctx, "producing fact", "fact", name, "project", pf.project.ID, "plugin", id)
 	start := pf.e.clock.Now()
 	var val any
-	err := guard(ctx, pf.e.pluginTimeout(), func(ctx context.Context) error {
+	err := pf.e.guarded(ctx, func(ctx context.Context) error {
 		v, err := producer.Produce(ctx, sdk.FactRequest{Name: name, Project: pf.project, Workspace: pf.ws, Facts: pf})
 		val = v
 		return err
