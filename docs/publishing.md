@@ -49,7 +49,9 @@
 Changes that cannot be made automatically are listed as `manual`, with the
 reason and, where possible, a suggestion. So are targets whose every
 alternative a guard rejected: whether such a conflict is acceptable is a
-human decision, made with an ignore rule. Edits that do not pass
+human decision, made with an ignore rule. With `fix.guarded.publish`,
+Deepward puts that decision in front of a person as a draft request instead
+(see [Decision requests](#decision-requests)). Edits that do not pass
 verification are listed as `verification-failed` in the summary and logged
 as warnings (`change rejected`), with the reason.
 
@@ -78,6 +80,54 @@ These requests are candidates for a person to review: do not merge them
 automatically. When a later run verifies the change, the same request is
 updated and loses the marking. Changes that break the build or whose post
 tasks fail are never published.
+
+### Decision requests
+
+A verification guard such as `major-version-conflicts` can reject every fix
+of a vulnerability: for example, the only fix of `snakeyaml` is a pin to 2.0,
+but `jackson-dataformat-yaml` asks for 1.x. With
+
+```yaml
+fix:
+  guarded:
+    publish: true
+```
+
+Deepward publishes such a target as a **decision request**: a draft merge or
+pull request on the group's usual branch with the first alternative that
+built and cleared the targeted findings but brought a new guard finding.
+
+- The title starts with `[needs decision] ` and the request gets the
+  `deepward-needs-decision` label (`fix.guarded.labels`).
+- The description quotes each guard finding with its properties and the ways
+  to resolve it, given by the guard analyzer (for `major-version-conflicts`:
+  upgrade the parent library, or allow the conflict with the ignore rule it
+  shows). Analyzers without advice get a generic ignore-rule suggestion.
+- At most `fix.guarded.limit` (default 3) decision requests are open at a
+  time, apart from `fix.limit`. They never bypass a limit and come after all
+  other requests.
+
+What happens next is up to people, and Deepward follows on later runs:
+
+| What happens | Next run |
+|---|---|
+| The conflict disappears (the parent library was upgraded) | The same request is updated with a verified change, marked ready, and loses the marker and the label |
+| Someone merges it, with or without an ignore rule | The conflict now exists before the fix, so it no longer rejects anything |
+| Someone pushes commits to the branch | The request is paused, as any bot request |
+| Someone closes it without merging | It is **dismissed**: Deepward does not open it again while the guard findings are the same, and lists it as `dismissed` in the summary |
+| The conflict changes (another major, another library) | A new decision request is created |
+| Someone reopens a dismissed request | Deepward updates it again |
+
+Dismissal applies to decision requests only; a regular bot request that is
+closed is opened again on the next run that plans it.
+
+On GitHub, drafts are created through the REST API and switched to ready
+through GraphQL (`api.github.com/graphql`, or `/api/graphql` on Enterprise
+Server). Repositories whose plan has no draft pull requests get a regular
+pull request with the title marker and label, and the run prints a warning.
+On GitLab the draft state is the `Draft: ` title prefix. Platform plugins
+that cannot look up closed requests publish decision requests without the
+dismissal check, with a warning.
 
 ## Behavior on the platform
 
@@ -120,7 +170,8 @@ tasks fail are never published.
 - **Labels**: `fix.labels` (default `dependencies`), plus
   `fix.securityLabels` (default `security`) for vulnerability fixes, plus
   `fix.unverified.labels` (default `deepward-unverified`) for unverified
-  changes.
+  changes, plus `fix.guarded.labels` (default `deepward-needs-decision`) for
+  decision requests.
 - The description has a change table, the fixed advisories with links and
   severity, release notes when known, and a hidden metadata marker.
 

@@ -139,6 +139,24 @@
           },
           "type": "array"
         },
+        "guarded": {
+          "additionalProperties": false,
+          "properties": {
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": "integer"
+            },
+            "publish": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "guards": {
           "items": {
             "type": "string"

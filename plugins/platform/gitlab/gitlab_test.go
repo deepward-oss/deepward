@@ -65,6 +65,18 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = w.Write([]byte(content))
+	case rest == "/merge_requests" && r.Method == http.MethodGet && r.URL.Query().Get("state") != "opened":
+		var out []map[string]any
+		for i := len(f.mrs) - 1; i >= 0; i-- {
+			m := f.mrs[i]
+			if m["state"] == r.URL.Query().Get("state") && m["source_branch"] == r.URL.Query().Get("source_branch") {
+				out = append(out, m)
+			}
+		}
+		if len(out) > 1 {
+			out = out[:1]
+		}
+		write(out)
 	case rest == "/merge_requests" && r.Method == http.MethodGet:
 		var open []map[string]any
 		for _, m := range f.mrs {
@@ -125,7 +137,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		labels := strings.Split(body["labels"].(string), ",")
 		m := map[string]any{"iid": iid, "web_url": fmt.Sprintf("https://gitlab.example/team/billing/-/merge_requests/%d", iid),
 			"title": body["title"], "description": body["description"], "source_branch": body["source_branch"],
-			"target_branch": body["target_branch"], "labels": labels, "state": "opened"}
+			"target_branch": body["target_branch"], "labels": labels, "state": "opened", "draft": strings.HasPrefix(body["title"].(string), "Draft: ")}
 		f.mrs = append(f.mrs, m)
 		write(m)
 	case strings.HasPrefix(rest, "/merge_requests/") && strings.HasSuffix(rest, "/notes"):
@@ -139,6 +151,7 @@ func (f *fakeGitLab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m["state"] = "closed"
 		} else {
 			m["title"], m["description"], m["labels"] = body["title"], body["description"], strings.Split(body["labels"].(string), ",")
+			m["draft"] = strings.HasPrefix(body["title"].(string), "Draft: ")
 		}
 		write(m)
 	default:
@@ -200,6 +213,54 @@ func TestPublishFlow(t *testing.T) {
 	res, _ = e.Publish(ctx, client, empty, "main")
 	if len(res.Closed) != 1 || fake.mrs[0]["state"] != "closed" || len(fake.notes["1"]) != 2 {
 		t.Errorf("close: %+v", res)
+	}
+}
+
+func TestDraftsAndClosedLookup(t *testing.T) {
+	fake := newFake()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	client := connect(t, srv)
+	ctx := context.Background()
+	cr, err := client.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "Deepward: [needs decision] pin x", SourceBranch: "b", TargetBranch: "main", Draft: true})
+	if err != nil || !cr.Draft || cr.Title != "Deepward: [needs decision] pin x" || fake.mrs[0]["title"] != "Draft: Deepward: [needs decision] pin x" {
+		t.Fatalf("draft create: %+v %v %v", cr, err, fake.mrs[0]["title"])
+	}
+	cr, err = client.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "Deepward: pin x"})
+	if err != nil || cr.Draft || fake.mrs[0]["title"] != "Deepward: pin x" {
+		t.Fatalf("ready: %+v %v", cr, err)
+	}
+	cr, _ = client.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "Draft: again", Draft: true})
+	if !cr.Draft || fake.mrs[0]["title"] != "Draft: again" {
+		t.Errorf("no double prefix: %v", fake.mrs[0]["title"])
+	}
+	for _, title := range []string{"[Draft] x", "(draft) x", "draft:x"} {
+		if got, ok := splitDraft(title); !ok || got != "x" {
+			t.Errorf("%s: %q %v", title, got, ok)
+		}
+	}
+	finder := client.(sdk.ClosedChangeRequestFinder)
+	if _, ok, err := finder.LastClosedChangeRequest(ctx, "b"); ok || err != nil {
+		t.Errorf("none: %v %v", ok, err)
+	}
+	_ = client.CloseChangeRequest(ctx, cr.ID)
+	fake.mrs[0]["updated_at"] = "2026-12-01T10:00:00Z"
+	got, ok, err := finder.LastClosedChangeRequest(ctx, "b")
+	if !ok || err != nil || got.State != sdk.ChangeRequestClosed || got.ID != cr.ID {
+		t.Errorf("closed: %+v %v %v", got, ok, err)
+	}
+	merged, _ := client.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "m", SourceBranch: "b", TargetBranch: "main"})
+	fake.mrs[1]["state"], fake.mrs[1]["updated_at"] = "merged", "2026-12-02T10:00:00Z"
+	if got, _, _ := finder.LastClosedChangeRequest(ctx, "b"); got.ID != merged.ID || got.State != sdk.ChangeRequestMerged {
+		t.Errorf("merged is newer: %+v", got)
+	}
+	fake.mrs[0]["updated_at"] = "2026-12-03T10:00:00Z"
+	if got, _, _ := finder.LastClosedChangeRequest(ctx, "b"); got.ID != cr.ID {
+		t.Errorf("closed is newer: %+v", got)
+	}
+	fake.failNext = "/merge_requests"
+	if _, _, err := finder.LastClosedChangeRequest(ctx, "b"); err == nil {
+		t.Error("error expected")
 	}
 }
 

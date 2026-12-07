@@ -22,9 +22,8 @@ type targetRun struct {
 	ph     int // current phase
 	next   int // next alternative of the current phase
 
-	last         rejection
-	candidate    *sdk.Remediation
-	candidateWhy string
+	last rejection
+	fb   fallback
 
 	// item is the accepted (or unverified) change; it stays applied in
 	// later rounds of its group.
@@ -82,25 +81,23 @@ func (e *Engine) settle(ctx context.Context, gr *groupRun, u *unit, r unitResult
 		return
 	default:
 		tr.last.why, tr.last.guard = r.v.why, r.v.guard
-		if r.v.remaining && tr.candidate == nil {
-			a := u.alt
-			tr.candidate, tr.candidateWhy = &a, r.v.why
-		}
+		tr.fb.keep(u.alt, r.v)
 		e.log.WarnContext(ctx, "change rejected", "project", p.ID, "change", u.alt.Description, "reason", r.v.why)
 	}
 	if tr.next++; tr.next < len(ph.alternatives) {
 		return
 	}
-	if tr.candidate != nil && e.cfg.Fix.Unverified.Publish {
-		e.log.WarnContext(ctx, "publishing unverified change", "project", p.ID, "change", tr.candidate.Description, "reason", tr.candidateWhy)
-		it := ph.item(*tr.candidate)
-		it.Unverified, it.VerifyFailure = true, tr.candidateWhy
+	if c := e.choose(tr.fb); c.alt != nil {
+		c.log(ctx, e, p)
+		it := ph.item(*c.alt)
+		c.mark(&it)
 		tr.item, tr.done = &it, true
 		return
 	}
+	tr.last.decidable = tr.fb.guarded != nil
 	tr.manual, tr.failed = report(tr.manual, tr.failed, p.ID, ph.group, ph.first, tr.last)
 	tr.ph, tr.next = tr.ph+1, 0
-	tr.last, tr.candidate, tr.candidateWhy = rejection{}, nil, ""
+	tr.last, tr.fb = rejection{}, fallback{}
 	tr.done = tr.ph >= len(tr.phases)
 }
 
@@ -420,6 +417,7 @@ func (e *Engine) check(ctx context.Context, sc *scratch, p sdk.Project, slots []
 	res := map[*unit]unitResult{}
 	var applied []*unit
 	var findings []sdk.Finding
+	sc.allowed = nil
 	for _, s := range slots {
 		units := map[*targetRun]*unit{}
 		for _, u := range s.units {
@@ -432,6 +430,8 @@ func (e *Engine) check(ctx context.Context, sc *scratch, p sdk.Project, slots []
 				if edits, m := e.realize(ctx, sc, p, tr.item.remedy); m == nil {
 					if prev, err := sc.apply(edits); err != nil {
 						sc.rollback(prev)
+					} else {
+						sc.allow(tr.item.guardFindings)
 					}
 				}
 				continue
@@ -467,14 +467,24 @@ func (e *Engine) check(ctx context.Context, sc *scratch, p sdk.Project, slots []
 	if why := buildFailure(scan, p); why != "" {
 		return verdict{why: why}, res, nil
 	}
-	matched, unmatched := attribute(e.guards.newFindings(scan, p), applied)
+	matched, unmatched := attribute(e.guards.newFindings(scan, p, sc.allowed), applied)
 	if len(unmatched) > 0 {
 		// A side effect no unit declares: bisect as for a build failure.
-		return guardVerdict(unmatched), res, nil
+		// When bisection gets down to one unit (alone, or on top of units
+		// that passed), this verdict is that unit's, so it is cleared when
+		// every applied unit's findings are gone.
+		v := guardVerdict(unmatched)
+		v.cleared = true
+		for _, u := range applied {
+			v.cleared = v.cleared && judge(scan, u.findings()).ok
+		}
+		return v, res, nil
 	}
 	for _, u := range applied {
 		if found := matched[u]; len(found) > 0 {
-			res[u] = unitResult{v: guardVerdict(found)}
+			v := guardVerdict(found)
+			v.cleared = judge(scan, u.findings()).ok
+			res[u] = unitResult{v: v}
 			continue
 		}
 		res[u] = unitResult{v: judge(scan, u.findings())}

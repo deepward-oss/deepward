@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,6 +26,29 @@ type Marker struct {
 	Group   string   `json:"group"`
 	Items   []string `json:"items"`
 	Paused  bool     `json:"paused,omitempty"`
+	// Outcome is OutcomeDecision for decision requests, empty otherwise.
+	Outcome string `json:"outcome,omitempty"`
+	// Guards are the sorted fingerprints of the guard findings a decision
+	// request's changes bring; closing it dismisses these findings.
+	Guards []string `json:"guards,omitempty"`
+}
+
+// OutcomeDecision marks decision requests in the hidden marker.
+const OutcomeDecision = "decision"
+
+// guardFingerprints returns the sorted, distinct fingerprints of a change
+// set's guard notes.
+func guardFingerprints(cs ChangeSet) []string {
+	var out []string
+	for _, it := range cs.Items {
+		for _, n := range it.Guards {
+			if !contains(out, n.Fingerprint) {
+				out = append(out, n.Fingerprint)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 var markerRe = regexp.MustCompile(`<!-- deepward:meta (\{.*?\}) -->`)
@@ -53,12 +78,18 @@ func advisoryLink(f sdk.Finding) string {
 // Body renders the change-request description.
 func Body(cs ChangeSet) string {
 	var b strings.Builder
-	if cs.Unverified {
+	switch {
+	case cs.Guarded:
+		writeDecision(&b, cs)
+		if cs.Unverified {
+			writeUnverified(&b, cs)
+		}
+	case cs.Unverified:
 		b.WriteString("> [!WARNING]\n> **Not verified.** Deepward prepared this change, but after rebuilding the project with it, " +
 			"some targeted findings are still reported. It is a candidate, not a confirmed fix: review the dependency tree before merging, " +
 			"and do not merge it automatically.\n\n")
 		writeUnverified(&b, cs)
-	} else {
+	default:
 		b.WriteString("This change was prepared and verified by **Deepward**: the project was rebuilt with the change and the targeted findings are gone.\n\n")
 	}
 	if cs.NotBuilt {
@@ -119,7 +150,7 @@ func Body(cs ChangeSet) string {
 	if len(advisories) > 0 {
 		sort.Strings(advisories)
 		heading := "Fixed vulnerabilities"
-		if cs.Unverified {
+		if cs.Unverified && !cs.Guarded {
 			heading = "Targeted vulnerabilities"
 		}
 		b.WriteString("\n### " + heading + "\n\n")
@@ -152,12 +183,20 @@ func Body(cs ChangeSet) string {
 			b.WriteString("- `" + t + "`\n")
 		}
 	}
+	if cs.Guarded {
+		b.WriteString("\nClose this request without merging to dismiss it: Deepward does not open it again while the conflicts stay the same. " +
+			"Reopen it to let Deepward update it again.\n")
+	}
 	b.WriteString("\n<sub>Project `" + cs.Project.ID + "` · group `" + cs.Group + "`. Deepward updates this request on every run; push your own commits to pause it.</sub>\n\n")
 	items := make([]string, 0, len(cs.Items))
 	for _, it := range cs.Items {
 		items = append(items, it.Package+"@"+it.To)
 	}
-	meta, _ := json.Marshal(Marker{Project: cs.Project.ID, Group: cs.Group, Items: items})
+	mk := Marker{Project: cs.Project.ID, Group: cs.Group, Items: items}
+	if cs.Guarded {
+		mk.Outcome, mk.Guards = OutcomeDecision, guardFingerprints(cs)
+	}
+	meta, _ := json.Marshal(mk)
 	b.WriteString(markerPrefix + string(meta) + " -->\n")
 	return b.String()
 }
@@ -176,6 +215,79 @@ func itemModules(it FixItem) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// writeDecision opens the description of a decision request: the change
+// clears the targeted findings, but brings guard findings a human must
+// accept or resolve.
+func writeDecision(b *strings.Builder, cs ChangeSet) {
+	b.WriteString("> [!IMPORTANT]\n> **Needs a decision.** Deepward rebuilt the project with this change: the targeted findings are gone, " +
+		"but the change brings the problems listed below, which Deepward's checks reject. Review them before merging, " +
+		"and do not merge this request automatically.\n\n")
+	b.WriteString("### Why this needs a decision\n\n")
+	for _, it := range cs.Items {
+		for _, n := range it.Guards {
+			title := n.Title
+			if title == "" {
+				title = n.Rule
+			}
+			fmt.Fprintf(b, "#### %s\n\n> %s\n\n", title, n.Message)
+			if len(n.Properties) > 0 {
+				keys := make([]string, 0, len(n.Properties))
+				for k := range n.Properties {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				b.WriteString("| Property | Value |\n|---|---|\n")
+				for _, k := range keys {
+					fmt.Fprintf(b, "| %s | %s |\n", k, propertyValue(n.Properties[k]))
+				}
+				b.WriteString("\n")
+			}
+			b.WriteString("How to resolve it:\n\n")
+			advice := n.Advice
+			if len(advice) == 0 {
+				advice = []string{genericAdvice(n)}
+			}
+			for _, a := range advice {
+				b.WriteString("- " + strings.ReplaceAll(a, "\n", "\n  ") + "\n")
+			}
+			b.WriteString("\n")
+		}
+	}
+}
+
+// genericAdvice suggests an ignore rule for a guard finding whose analyzer
+// gives no advice.
+func genericAdvice(n GuardNote) string {
+	pkg := n.Package
+	if i := strings.LastIndex(pkg, "@"); i > strings.LastIndex(pkg, "/") {
+		pkg = pkg[:i]
+	}
+	rule := "ignore:\n  - id: " + n.Rule + "\n"
+	if pkg != "" {
+		rule += "    purl: " + pkg + "\n"
+	}
+	rule += "    reason: <why this is acceptable>\n"
+	return "If this is acceptable, allow it in `deepward.yaml` and merge this request:\n\n```yaml\n" + rule + "```"
+}
+
+// propertyValue renders a property in one table cell.
+func propertyValue(v any) string {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	default:
+		data, err := json.Marshal(x)
+		if err != nil {
+			s = fmt.Sprint(x)
+		} else {
+			s = string(data)
+		}
+	}
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "|", "\\|"), "\n", " ")
+	return "`" + strings.ReplaceAll(s, "`", "'") + "`"
 }
 
 // writeUnverified lists why each unverified item failed verification and
@@ -240,6 +352,41 @@ type PublishResult struct {
 	Closed   []sdk.ChangeRequest `json:"closed"`
 	Paused   []sdk.ChangeRequest `json:"paused"`
 	Deferred []ChangeSet         `json:"deferred"`
+	// Dismissed lists decision requests not opened again because a human
+	// closed them while their guard findings stayed the same.
+	Dismissed []DismissedRequest `json:"dismissed"`
+	// Warnings are problems that did not stop publishing, such as a
+	// platform that cannot create drafts.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// DismissedRequest is a planned decision request whose previous request a
+// human closed without merging.
+type DismissedRequest struct {
+	ChangeSet ChangeSet `json:"changeSet"`
+	// URL is the closed request's.
+	URL string `json:"url"`
+}
+
+func (r *PublishResult) warnOnce(msg string) {
+	if !contains(r.Warnings, msg) {
+		r.Warnings = append(r.Warnings, msg)
+	}
+}
+
+// dismissed reports whether the last closed request of a decision request's
+// branch was a decision request closed without merging, with the same
+// guard findings.
+func dismissed(ctx context.Context, finder sdk.ClosedChangeRequestFinder, cs ChangeSet) (sdk.ChangeRequest, bool, error) {
+	cr, ok, err := finder.LastClosedChangeRequest(ctx, cs.Branch)
+	if err != nil || !ok || cr.State != sdk.ChangeRequestClosed {
+		return cr, false, err
+	}
+	mk, ok := ParseMarker(cr.Body)
+	if !ok || mk.Outcome != OutcomeDecision {
+		return cr, false, nil
+	}
+	return cr, slices.Equal(mk.Guards, guardFingerprints(cs)), nil
 }
 
 // Publish synchronizes change requests with the plan: it updates existing
@@ -257,14 +404,22 @@ func (e *Engine) Publish(ctx context.Context, client sdk.PlatformClient, plan *F
 		return nil, fmt.Errorf("list change requests: %w", err)
 	}
 	byBranch := map[string]sdk.ChangeRequest{}
-	bot := 0
+	// Decision requests are limited apart from the other bot requests.
+	bot, decisions := 0, 0
 	for _, cr := range open {
-		if _, ok := ParseMarker(cr.Body); ok {
+		if mk, ok := ParseMarker(cr.Body); ok {
 			byBranch[cr.SourceBranch] = cr
-			bot++
+			if mk.Outcome == OutcomeDecision {
+				decisions++
+			} else {
+				bot++
+			}
 		}
 	}
 	res := &PublishResult{}
+	finder, canFind := client.(sdk.ClosedChangeRequestFinder)
+	const noDrafts = "the platform did not create a draft: decision requests are marked by their title and labels only"
+	const noFinder = "the platform cannot look up closed requests: decision requests closed by a human are opened again"
 	planned := map[string]bool{}
 	// carriedBy maps a project and package@version to the title of the
 	// planned request that contains that change.
@@ -274,7 +429,7 @@ func (e *Engine) Publish(ctx context.Context, client sdk.PlatformClient, plan *F
 		for _, it := range cs.Items {
 			carriedBy[cs.Project.ID+"\x00"+it.Package+"@"+it.To] = cs.Title
 		}
-		spec := sdk.ChangeRequestSpec{Title: cs.Title, Body: Body(cs), SourceBranch: cs.Branch, TargetBranch: targetBranch, Labels: cs.Labels}
+		spec := sdk.ChangeRequestSpec{Title: cs.Title, Body: Body(cs), SourceBranch: cs.Branch, TargetBranch: targetBranch, Labels: cs.Labels, Draft: cs.Guarded}
 		if existing, ok := byBranch[cs.Branch]; ok {
 			commits, err := client.BranchCommits(ctx, cs.Branch, targetBranch)
 			if err != nil {
@@ -290,7 +445,7 @@ func (e *Engine) Publish(ctx context.Context, client sdk.PlatformClient, plan *F
 					meta, _ := json.Marshal(mk)
 					body := markerRe.ReplaceAllString(existing.Body, markerPrefix+string(meta)+" -->")
 					if _, err := client.UpdateChangeRequest(ctx, existing.ID, sdk.ChangeRequestSpec{Title: existing.Title, Body: body,
-						SourceBranch: existing.SourceBranch, TargetBranch: existing.TargetBranch, Labels: existing.Labels}); err != nil {
+						SourceBranch: existing.SourceBranch, TargetBranch: existing.TargetBranch, Labels: existing.Labels, Draft: existing.Draft}); err != nil && !isDraftError(err) {
 						return res, err
 					}
 				}
@@ -301,13 +456,34 @@ func (e *Engine) Publish(ctx context.Context, client sdk.PlatformClient, plan *F
 				return res, fmt.Errorf("commit %s: %w", cs.Branch, err)
 			}
 			cr, err := client.UpdateChangeRequest(ctx, existing.ID, spec)
+			if isDraftError(err) {
+				res.warnOnce(fmt.Sprintf("%s: %v", cr.URL, err))
+				err = nil
+			}
 			if err != nil {
 				return res, err
 			}
 			res.Updated = append(res.Updated, cr)
 			continue
 		}
-		if bot >= limit && !cs.Urgent {
+		if cs.Guarded {
+			if !canFind {
+				res.warnOnce(noFinder)
+			} else {
+				closed, gone, err := dismissed(ctx, finder, cs)
+				if err != nil {
+					return res, fmt.Errorf("closed requests of %s: %w", cs.Branch, err)
+				}
+				if gone {
+					res.Dismissed = append(res.Dismissed, DismissedRequest{ChangeSet: cs, URL: closed.URL})
+					continue
+				}
+			}
+			if decisions >= e.cfg.Fix.GuardedLimit() {
+				res.Deferred = append(res.Deferred, cs)
+				continue
+			}
+		} else if bot >= limit && !cs.Urgent {
 			res.Deferred = append(res.Deferred, cs)
 			continue
 		}
@@ -318,7 +494,14 @@ func (e *Engine) Publish(ctx context.Context, client sdk.PlatformClient, plan *F
 		if err != nil {
 			return res, err
 		}
-		bot++
+		if cs.Guarded {
+			decisions++
+			if !cr.Draft {
+				res.warnOnce(noDrafts)
+			}
+		} else {
+			bot++
+		}
 		res.Created = append(res.Created, cr)
 	}
 	scanned := map[string]bool{}
@@ -369,6 +552,11 @@ func (e *Engine) Publish(ctx context.Context, client sdk.PlatformClient, plan *F
 		res.Closed = append(res.Closed, cr)
 	}
 	return res, nil
+}
+
+func isDraftError(err error) bool {
+	var de *sdk.DraftError
+	return errors.As(err, &de)
 }
 
 // mergedInto returns the scanned project that now contains the directory of

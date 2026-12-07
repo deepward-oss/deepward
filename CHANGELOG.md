@@ -7,6 +7,29 @@ All notable changes to Deepward are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- Decision requests (`fix.guarded.publish`, off by default): a target whose
+  every fix a verification guard rejected is published as a draft merge or
+  pull request marked `[needs decision]`, with the guard findings and the
+  ways to resolve them. It turns into a regular request when the conflict
+  goes away, and closing it without merging dismisses it until the conflict
+  changes. `fix.guarded.labels` and `fix.guarded.limit` (default 3, apart
+  from `fix.limit`) configure it.
+  See [docs/publishing.md](docs/publishing.md#decision-requests).
+- `major-version-conflicts` advises how to resolve a conflict: upgrade the
+  parent library, or allow the conflict with an ignore rule.
+- The dry-run and publish summaries count decision requests and list
+  dismissed ones, and suggest `fix.guarded.publish` for targets a guard
+  blocked.
+- `pkg/sdk`: `ChangeRequestSpec.Draft`, `ChangeRequest.Draft`, the `merged`
+  state, `DraftError`, and the optional `ClosedChangeRequestFinder` platform
+  and `GuardAdvisor` analyzer interfaces; all additive. The GitHub and GitLab
+  plugins implement drafts, the merged state and the closed lookup.
+  The SDK version is now 0.5.0.
+
 ### Fixed
 
 - GitHub releases carry their CHANGELOG.md section as release notes
@@ -244,7 +267,8 @@ First public release.
   container image at `ghcr.io/deepward-oss/deepward`, SBOMs and build
   provenance attestations.
 
-[Unreleased]: https://github.com/deepward-oss/deepward/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/deepward-oss/deepward/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/deepward-oss/deepward/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/deepward-oss/deepward/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/deepward-oss/deepward/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/deepward-oss/deepward/compare/v0.2.1...v0.3.0

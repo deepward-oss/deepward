@@ -31,6 +31,8 @@ type graphWorld struct {
 	// conflicts, when set, enables the "conflicts" guard analyzer: it
 	// reports a conflict for every package it returns.
 	conflicts func(v map[string]string) []string
+	// advice answers the conflicts analyzer's sdk.GuardAdvisor calls.
+	advice func(context.Context, sdk.Finding) ([]string, error)
 }
 
 var worldLine = regexp.MustCompile(`(?m)^(\w+)=([0-9.]+)$`)
@@ -104,7 +106,7 @@ func (w *graphWorld) engine(t *testing.T, ws *sdk.Workspace, cfg string) *Engine
 	_ = reg.Register(eco)
 	_ = reg.Register(analyzer)
 	if w.conflicts != nil {
-		_ = reg.Register(&sdktest.FakeAnalyzer{ID: "conflicts", Needs: []string{"graph"}, Func: func(_ context.Context, req sdk.AnalyzeRequest) ([]sdk.Finding, error) {
+		_ = reg.Register(&sdktest.FakeAnalyzer{ID: "conflicts", Needs: []string{"graph"}, AdviceFunc: w.advice, Func: func(_ context.Context, req sdk.AnalyzeRequest) ([]sdk.Finding, error) {
 			v := worldVersions(req.Workspace.FS, req.Project.Dir)
 			var out []sdk.Finding
 			for _, name := range w.conflicts(v) {
@@ -140,11 +142,11 @@ func planSummary(plan *FixPlan) string {
 	for _, cs := range plan.ChangeSets {
 		sb.WriteString(cs.Branch + "\n" + cs.Diff)
 		for _, it := range cs.Items {
-			fmt.Fprintf(&sb, "item %s %s unverified=%v %s\n", it.Package, it.To, it.Unverified, it.VerifyFailure)
+			fmt.Fprintf(&sb, "item %s %s unverified=%v guarded=%v %s\n", it.Package, it.To, it.Unverified, it.Guarded, it.VerifyFailure)
 		}
 	}
 	for _, m := range plan.Manual {
-		sb.WriteString("manual " + m.Group + " " + m.Reason + "\n")
+		sb.WriteString("manual " + m.Group + " " + m.Reason + fmt.Sprintf(" decidable=%v", m.Decidable) + "\n")
 	}
 	for _, f := range plan.Failed {
 		sb.WriteString("failed " + f.Group + " " + f.Reason + "\n")

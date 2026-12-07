@@ -127,6 +127,37 @@ func TestTitleMarkersAndLength(t *testing.T) {
 	}
 }
 
+func TestNeedsDecisionMarker(t *testing.T) {
+	e := fixEngine(t, fixWorkspace(t, ""), "fix:\n  title:\n    pin: \"fix(deps): pin {name} to {to}\"\n", true)
+	snake := func() *ChangeSet {
+		return &ChangeSet{Project: sdk.Project{ID: "maven:.", Ecosystem: "maven", Dir: "."}, Group: "security/org.yaml:snakeyaml", Items: []FixItem{{
+			Package: "pkg:maven/org.yaml/snakeyaml", From: "1.33", To: "2.0", Pin: true, Guarded: true, Kind: sdk.KindVulnerability,
+			Findings: []sdk.Finding{vulnFinding(sdk.SeverityHigh)}}}}
+	}
+	pin := snake()
+	e.describe(pin)
+	if pin.Title != "[needs decision] fix(deps): pin snakeyaml to 2.0" || !pin.Guarded {
+		t.Errorf("guarded pin: %q", pin.Title)
+	}
+	if commitMessage(*pin)[:len(pin.Title)] != pin.Title {
+		t.Errorf("commit subject: %q", commitMessage(*pin))
+	}
+	both := snake()
+	both.Items = append(both.Items, FixItem{Package: "pkg:maven/g/other", From: "1.0", To: "1.1", Unverified: true, Kind: sdk.KindVulnerability,
+		Findings: []sdk.Finding{vulnFinding(sdk.SeverityHigh)}})
+	e.describe(both)
+	if !strings.Contains(both.Title, "[needs decision] ") || strings.Contains(both.Title, "[unverified]") {
+		t.Errorf("one marker: %q", both.Title)
+	}
+	plain := fixEngine(t, fixWorkspace(t, ""), "", true)
+	def := snake()
+	plain.describe(def)
+	if def.Title != "Deepward: [needs decision] fix vulnerabilities: org.yaml:snakeyaml 1.33 → 2.0" ||
+		!strings.HasPrefix(commitMessage(*def), "[needs decision] fix vulnerabilities") {
+		t.Errorf("default title: %q / %q", def.Title, commitMessage(*def))
+	}
+}
+
 // commitRepo records commit messages.
 type commitRepo struct {
 	*sdktest.FakeRepo

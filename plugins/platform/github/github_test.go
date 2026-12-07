@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,11 @@ type fakeGitHub struct {
 	n        int
 	failNext string
 	srvURL   string
+	// noDrafts refuses draft pull requests like a plan without drafts.
+	noDrafts bool
+	// graphql records GraphQL mutations; graphqlError makes them fail.
+	graphql      []string
+	graphqlError string
 }
 
 func newFake() *fakeGitHub {
@@ -49,6 +55,26 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
+	if path == "/graphql" || path == "/api/graphql" {
+		var q struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&q)
+		if f.graphqlError != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": f.graphqlError}}})
+			return
+		}
+		draft := strings.Contains(q.Query, "convertPullRequestToDraft")
+		for _, p := range f.pulls {
+			if p["node_id"] == q.Variables["id"] {
+				p["draft"] = draft
+			}
+		}
+		f.graphql = append(f.graphql, fmt.Sprintf("%s draft=%v", q.Variables["id"], draft))
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{}})
+		return
+	}
 	if f.failNext != "" && strings.Contains(path, f.failNext) {
 		f.failNext = ""
 		w.WriteHeader(http.StatusInternalServerError)
@@ -69,6 +95,19 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = w.Write([]byte(f.blobs[blob]))
+	case rest == "/pulls" && r.Method == http.MethodGet && r.URL.Query().Get("state") == "closed":
+		head := r.URL.Query().Get("head")
+		var closed []map[string]any
+		for i := len(f.pulls) - 1; i >= 0; i-- {
+			p := f.pulls[i]
+			if p["state"] == "closed" && "acme:"+p["head"].(map[string]any)["ref"].(string) == head {
+				closed = append(closed, p)
+			}
+		}
+		if r.URL.Query().Get("per_page") == "1" && len(closed) > 1 {
+			closed = closed[:1]
+		}
+		write(closed)
 	case rest == "/pulls" && r.Method == http.MethodGet:
 		var open []map[string]any
 		for _, p := range f.pulls {
@@ -150,8 +189,14 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.refs[strings.TrimPrefix(rest, "/git/refs/heads/")] = body["sha"].(string)
 		write(map[string]any{})
 	case rest == "/pulls" && r.Method == http.MethodPost:
+		if f.noDrafts && body["draft"] == true {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			write(map[string]any{"message": "Validation Failed", "errors": []any{map[string]any{"message": "Draft pull requests are not supported in this repository."}}})
+			return
+		}
 		num := len(f.pulls) + 1
-		p := map[string]any{"number": num, "html_url": fmt.Sprintf("https://github.com/acme/app/pull/%d", num), "title": body["title"], "body": body["body"],
+		p := map[string]any{"number": num, "node_id": fmt.Sprintf("PR_%d", num), "html_url": fmt.Sprintf("https://github.com/acme/app/pull/%d", num),
+			"title": body["title"], "body": body["body"], "draft": body["draft"] == true,
 			"state": "open", "head": map[string]any{"ref": body["head"]}, "base": map[string]any{"ref": body["base"]}, "labels": []any{}}
 		f.pulls = append(f.pulls, p)
 		w.WriteHeader(http.StatusCreated)
@@ -234,6 +279,73 @@ func TestPublishFlow(t *testing.T) {
 	}
 	if commits, err := client.BranchCommits(ctx, "none", "main"); commits != nil || err != nil {
 		t.Error("missing branch")
+	}
+}
+
+func TestDrafts(t *testing.T) {
+	fake, client, done := setup(t)
+	defer done()
+	ctx := context.Background()
+	cr, err := client.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "t", SourceBranch: "d", TargetBranch: "main", Draft: true})
+	if err != nil || !cr.Draft {
+		t.Fatalf("draft create: %+v %v", cr, err)
+	}
+	cr, err = client.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "t2"})
+	if err != nil || cr.Draft || fake.pulls[0]["draft"] != false || len(fake.graphql) != 1 || fake.graphql[0] != "PR_1 draft=false" {
+		t.Fatalf("ready: %+v %v %v", cr, err, fake.graphql)
+	}
+	cr, err = client.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "t3", Draft: true})
+	if err != nil || !cr.Draft || fake.graphql[1] != "PR_1 draft=true" {
+		t.Fatalf("to draft: %+v %v %v", cr, err, fake.graphql)
+	}
+	if _, err = client.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "t4", Draft: true}); err != nil || len(fake.graphql) != 2 {
+		t.Errorf("no switch when the state matches: %v %v", err, fake.graphql)
+	}
+	fake.graphqlError = "Resource not accessible by integration"
+	cr, err = client.UpdateChangeRequest(ctx, cr.ID, sdk.ChangeRequestSpec{Title: "t5"})
+	var de *sdk.DraftError
+	if !errors.As(err, &de) || !cr.Draft || cr.Title != "t5" || !strings.Contains(err.Error(), "not accessible") {
+		t.Errorf("failed switch: %+v %v", cr, err)
+	}
+	fake.noDrafts = true
+	cr, err = client.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "t", SourceBranch: "e", TargetBranch: "main", Draft: true})
+	if err != nil || cr.Draft {
+		t.Errorf("refused draft: %+v %v", cr, err)
+	}
+}
+
+func TestGraphQLURL(t *testing.T) {
+	if got := graphQLURL(DefaultAPI); got != "https://api.github.com/graphql" {
+		t.Error(got)
+	}
+	if got := graphQLURL("https://ghe.acme.local/api/v3"); got != "https://ghe.acme.local/api/graphql" {
+		t.Error(got)
+	}
+}
+
+func TestMergedAndClosedLookup(t *testing.T) {
+	fake, client, done := setup(t)
+	defer done()
+	ctx := context.Background()
+	finder := client.(sdk.ClosedChangeRequestFinder)
+	if _, ok, err := finder.LastClosedChangeRequest(ctx, "b"); ok || err != nil {
+		t.Errorf("none: %v %v", ok, err)
+	}
+	first, _ := client.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "1", SourceBranch: "b", TargetBranch: "main"})
+	_ = client.CloseChangeRequest(ctx, first.ID)
+	second, _ := client.CreateChangeRequest(ctx, sdk.ChangeRequestSpec{Title: "2", SourceBranch: "b", TargetBranch: "main"})
+	fake.pulls[1]["state"], fake.pulls[1]["merged_at"] = "closed", "2026-12-01T00:00:00Z"
+	got, ok, err := finder.LastClosedChangeRequest(ctx, "b")
+	if !ok || err != nil || got.ID != second.ID || got.State != sdk.ChangeRequestMerged {
+		t.Errorf("merged: %+v %v %v", got, ok, err)
+	}
+	fake.pulls[1]["merged_at"] = nil
+	if got, _, _ := finder.LastClosedChangeRequest(ctx, "b"); got.State != sdk.ChangeRequestClosed {
+		t.Errorf("closed: %+v", got)
+	}
+	fake.failNext = "/pulls"
+	if _, _, err := finder.LastClosedChangeRequest(ctx, "b"); err == nil {
+		t.Error("error expected")
 	}
 }
 

@@ -208,8 +208,9 @@ In a `group` request `{package}`, `{name}`, `{from}`, `{to}` and `{update}`
 are empty. At the repository root `{project}` disappears together with the
 brackets around it and a preposition before it (`in`, `for`, `at`), so
 `fix({project}): …` becomes `fix: …`. Requests with unverified changes
-always start with `[unverified] `, and requests for packages that are not
-built always end with ` (not built)`. When a title
+always start with `[unverified] `, decision requests with
+`[needs decision] ` (instead of `[unverified] ` when both apply), and
+requests for packages that are not built always end with ` (not built)`. When a title
 comes from a pattern, the commit subject is the same title, so Conventional
 Commits reach the git history too. Titles are cut to 255 characters.
 
@@ -298,7 +299,8 @@ verification. The default is `[major-version-conflicts]`
 upgrade or an update that moves a package to another major version than a
 library in the graph asks for is rejected, because such changes usually
 build but break at run time. The next alternative is tried, and when none
-passes the target is listed as `manual` with the conflict as the reason.
+passes the target is listed as `manual` with the conflict as the reason, or,
+with `guarded.publish`, published as a decision request (see below).
 
 ```yaml
 fix:
@@ -358,6 +360,24 @@ By default a change after which the targeted findings are still reported
 gets no request and is listed as `verification-failed`. With `publish`, it
 gets a request marked `[unverified]` with a warning and the reason; see
 [publishing.md](publishing.md#unverified-changes).
+
+### Decision requests
+
+```yaml
+fix:
+  guarded:
+    publish: true                     # default false
+    labels: [deepward-needs-decision]
+    limit: 3                          # open decision requests, apart from fix.limit
+```
+
+By default a target whose every alternative a guard rejected is listed as
+`manual`. With `publish`, the first alternative that built and cleared the
+targeted findings, but brought a new guard finding, is published as a draft
+decision request marked `[needs decision]`, which quotes the guard findings
+and the ways to resolve them. When an alternative is both unverified and
+guarded-only, `unverified.publish` takes precedence. See
+[publishing.md](publishing.md#decision-requests).
 
 ### Speed
 

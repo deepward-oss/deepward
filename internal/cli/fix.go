@@ -148,15 +148,21 @@ func repoFromURL(raw string) string {
 
 func printPlan(env Env, plan *engine.FixPlan, quiet bool) {
 	w := env.Stdout
-	unverified := 0
+	unverified, decisions := 0, 0
 	for _, cs := range plan.ChangeSets {
 		fmt.Fprintf(w, "### %s\nbranch: %s\nlabels: %s\n", cs.Title, cs.Branch, strings.Join(cs.Labels, ", "))
 		for _, it := range cs.Items {
 			if it.Unverified {
 				fmt.Fprintf(w, "NOT VERIFIED: %s: %s\n", it.Package, it.VerifyFailure)
 			}
+			for _, n := range it.Guards {
+				fmt.Fprintf(w, "NEEDS DECISION: %s: %s\n", it.Package, n.Message)
+			}
 		}
-		if cs.Unverified {
+		switch {
+		case cs.Guarded:
+			decisions++
+		case cs.Unverified:
 			unverified++
 		}
 		fmt.Fprintf(w, "\n%s\n", cs.Diff)
@@ -173,17 +179,36 @@ func printPlan(env Env, plan *engine.FixPlan, quiet bool) {
 	for _, f := range plan.Failed {
 		fmt.Fprintf(w, "failed: %s %s: %s\n", f.Project, f.Rule, f.Reason)
 	}
-	fmt.Fprintf(w, "Dry run: %d change request(s) prepared (%d unverified), %d manual, %d verification failure(s). Nothing was written; add --publish to open them.\n",
-		len(plan.ChangeSets), unverified, len(plan.Manual), len(plan.Failed))
+	fmt.Fprintf(w, "Dry run: %d change request(s) prepared (%d unverified, %d needing a decision), %d manual, %d verification failure(s). Nothing was written; add --publish to open them.\n",
+		len(plan.ChangeSets), unverified, decisions, len(plan.Manual), len(plan.Failed))
 	if len(plan.Failed) > 0 {
 		fmt.Fprintln(w, "Changes that failed verification get no request; set fix.unverified.publish to open them marked as unverified.")
 	}
+	if decidable(plan) {
+		fmt.Fprintln(w, guardedHint)
+	}
+}
+
+const guardedHint = "Fixes rejected only by a guard get no request; set fix.guarded.publish to open them as draft decision requests."
+
+// decidable reports whether a manual target could be published as a
+// decision request with fix.guarded.publish.
+func decidable(plan *engine.FixPlan) bool {
+	for _, m := range plan.Manual {
+		if m.Decidable {
+			return true
+		}
+	}
+	return false
 }
 
 func printPublish(env Env, plan *engine.FixPlan, res *engine.PublishResult) {
 	w := env.Stdout
 	for _, cr := range res.Created {
 		fmt.Fprintf(w, "created: %s %s\n", cr.URL, cr.Title)
+	}
+	if decidable(plan) {
+		defer fmt.Fprintln(w, guardedHint)
 	}
 	if len(plan.Failed) > 0 {
 		defer fmt.Fprintln(w, "Changes that failed verification got no request; set fix.unverified.publish to open them marked as unverified.")
@@ -198,7 +223,17 @@ func printPublish(env Env, plan *engine.FixPlan, res *engine.PublishResult) {
 		fmt.Fprintf(w, "closed (no longer needed): %s\n", cr.URL)
 	}
 	for _, cs := range res.Deferred {
+		if cs.Guarded {
+			fmt.Fprintf(w, "deferred (decision request limit reached): %s\n", cs.Title)
+			continue
+		}
 		fmt.Fprintf(w, "deferred (limit reached): %s\n", cs.Title)
+	}
+	for _, d := range res.Dismissed {
+		fmt.Fprintf(w, "dismissed (closed by a human, conflicts unchanged): %s %s\n", d.URL, d.ChangeSet.Title)
+	}
+	for _, msg := range res.Warnings {
+		fmt.Fprintf(w, "warning: %s\n", msg)
 	}
 	for _, m := range plan.Manual {
 		fmt.Fprintf(w, "manual: %s %s: %s\n", m.Project, m.Rule, m.Reason)
