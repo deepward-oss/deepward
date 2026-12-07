@@ -49,18 +49,44 @@ with the same severity, Go packages under `internal/` and `plugins/`.
 
 ## Releasing
 
-Maintainers release from `main`:
+Releases are automatic. Every push to `main` (a merge from `develop`) runs
+the `auto-release` workflow, which reads the "Unreleased" section of
+`CHANGELOG.md` and picks the version from the kinds of changes listed there:
 
-1. Move the entries under "Unreleased" in `CHANGELOG.md` to a new
-   `## [X.Y.Z] - YYYY-MM-DD` section and update the links at the bottom.
-2. Commit, then tag and push:
-   ```sh
-   git tag -a vX.Y.Z -m "vX.Y.Z"
-   git push origin vX.Y.Z
-   ```
-3. The `release` workflow runs the tests, builds the binaries, archives,
-   checksums, SBOMs and the container image with GoReleaser, publishes the
-   GitHub release with the changelog section as notes.
+| Entries under "Unreleased" | Before 1.0 | From 1.0 on |
+|----------------------------|------------|-------------|
+| only "Fixed" and "Security" | patch (`0.6.1`) | patch |
+| any "Added", "Changed", "Deprecated" | minor (`0.7.0`) | minor |
+| any "Removed", or an entry marked `**Breaking**` | minor | major (`2.0.0`) |
+| none | no release | no release |
+
+The workflow then:
+
+1. runs `make cover-check`;
+2. moves the entries to a new `## [X.Y.Z] - YYYY-MM-DD` section, updates the
+   links at the bottom and the version in `README.md` and this page
+   (`go run ./internal/tools/release -from vX.Y.Z` shows the result without
+   writing anything);
+3. commits "Release X.Y.Z" to `main`, tags it `vX.Y.Z` and pushes both;
+4. runs the `release` workflow, which runs the tests, builds the binaries,
+   archives, checksums, SBOMs and the container image with GoReleaser and
+   publishes the GitHub release with the changelog section as notes;
+5. merges `main` back into `develop`, if `develop` exists on origin.
+
+So a change that should ship needs a changelog entry under the right
+heading; a change without one (CI, refactoring, docs) is merged without a
+release. To release with another level, run `auto-release` by hand
+(Actions → auto-release → Run workflow) and pick `patch`, `minor` or
+`major`. The SDK version (`sdk.SDKVersion`) is not changed automatically:
+raise it in the change that alters the plugin contracts.
+
+A release can still be made by hand: move the entries as in step 2, commit,
+then tag and push:
+
+```sh
+git tag -a vX.Y.Z -m "vX.Y.Z"
+git push origin vX.Y.Z
+```
 
 Tags with a pre-release suffix (`v0.2.0-rc.1`) are published as
 pre-releases and do not move the `latest` and `X.Y` image tags.
