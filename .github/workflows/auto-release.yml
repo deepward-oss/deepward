@@ -77,29 +77,69 @@ jobs:
       tag: v${{ needs.prepare.outputs.version }}
     secrets: inherit
 
+  # Merges main back into develop with a token of the release GitHub App,
+  # the only actor besides admins allowed to bypass the develop ruleset
+  # (pull request and required checks). GITHUB_TOKEN cannot push there.
+  # Setup: docs/versioning.md#release-app.
   sync-develop:
     needs: prepare
     if: needs.prepare.outputs.version != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: write # merge main into develop
+    permissions: {} # everything goes through the app token
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
+      - name: Release app is configured
+        env:
+          CLIENT_ID: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ -z "$CLIENT_ID" ] || [ "$HAS_KEY" != true ]; then
+            echo "::error::The release app is not configured: set the RELEASE_APP_CLIENT_ID variable and the RELEASE_APP_PRIVATE_KEY secret (docs/versioning.md#release-app). Merge main into develop by hand for v${VERSION}."
+            exit 1
+          fi
+
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          # Narrow the token to what this job needs, whatever the app may do.
+          permission-contents: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          token: ${{ steps.app.outputs.token }}
           fetch-depth: 0
+
       - name: Merge main into develop
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
           if ! git ls-remote --exit-code --heads origin develop >/dev/null; then
             echo "No develop branch on origin, nothing to sync."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bot="${APP_SLUG}[bot]"
+          id=$(gh api "users/${bot}" --jq .id)
+          git config user.name "$bot"
+          git config user.email "${id}+${bot}@users.noreply.github.com"
           git fetch origin main develop
           git checkout -B develop origin/develop
           if git merge --no-edit origin/main; then
             git push origin develop
-          else
-            echo "::warning::main does not merge cleanly into develop; merge it by hand so the next release keeps its changelog."
-            git merge --abort
+            echo "### develop now includes v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          git merge --abort
+          # A conflict needs a person: open a pull request from main's tip.
+          # The app's pull request runs CI, unlike one opened with GITHUB_TOKEN.
+          branch="sync/v${VERSION}"
+          git push --force origin "origin/main:refs/heads/${branch}"
+          url=$(gh pr view "$branch" --json url --jq .url 2>/dev/null || gh pr create --base develop --head "$branch" \
+            --title "Merge v${VERSION} back into develop" \
+            --body "main does not merge cleanly into develop after the v${VERSION} release. Resolve the conflicts here (usually CHANGELOG.md: keep the new \`## [${VERSION}]\` section below the entries added under \`Unreleased\`) and merge.")
+          echo "::warning::main does not merge cleanly into develop; resolve it in ${url}"
+          echo "### Conflict: resolve ${url}" >> "$GITHUB_STEP_SUMMARY"
